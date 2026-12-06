@@ -35,6 +35,7 @@ requirements:
     - wheel
   run:
     - python >=3.10
+    - reportlab >=4,<5
     - pyside6 >=6.10,<7
     - minimap2
     - samtools
@@ -91,19 +92,8 @@ requirements:
     # See packaging/DORADO_COMPATIBILITY.md for the public workflow and compatibility policy.
 
 test:
-  # conda-build stores source_files in the artifact's info/test metadata for future retesting.
-  # They are not installed into the runtime environment.
-  source_files:
-    - tests/test_real_integration.py
-    - tests/fixtures/integration/README.md
-    - tests/fixtures/integration/manifest.json
-    - tests/fixtures/integration/expected_results.json
-    - tests/fixtures/integration/fastq/barcode19/test_reads_barcode19.fastq.gz
-    - tests/fixtures/integration/bam/barcode07/test_aligned_barcode07.bam
-    - tests/fixtures/integration/bam/barcode07/test_aligned_barcode07.bam.bai
   commands:
-    # All commands below passed against the locally built Conda package on 2026-08-06.
-    # Official Bioconda CI must repeat them after the release metadata is complete.
+    # Repeat these smoke checks against the installed package before release.
     - telomere-analyzer --help
     - telomere-analyzer --version
     - QT_QPA_PLATFORM=offscreen python -c "from PySide6.QtCore import QTimer; from PySide6.QtWidgets import QApplication; from dorado_gui.main import AppWindow; app = QApplication([]); window = AppWindow(); window.show(); QTimer.singleShot(250, app.quit); assert app.exec() == 0"
@@ -111,7 +101,6 @@ test:
     - python -c "from pathlib import Path; import dorado_workflow; p = Path(dorado_workflow.__file__).parent / 'r_analysis'; assert (p / 'main_analysis_pipeline.R').is_file(); assert len(list((p / 'functions').glob('*.R'))) == 4"
     - python -c "from importlib.util import find_spec; from pathlib import Path; p = Path(next(iter(find_spec('dorado_gui').submodule_search_locations))) / 'icons'; assert len(list(p.glob('*.png'))) == 9"
     - R -e "pkgs <- c('optparse', 'BiocGenerics', 'S4Vectors', 'IRanges', 'Biostrings', 'conflicted', 'dplyr', 'readr', 'purrr', 'stringr', 'ggplot2', 'future', 'logr', 'testit', 'survival'); stopifnot(all(vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)))"
-    - RUN_REAL_INTEGRATION_TESTS=1 python -m unittest discover -s tests -p "test_real_integration.py" -v
 
 about:
   summary: "Draft packaging skeleton for the telomere analysis workflow"

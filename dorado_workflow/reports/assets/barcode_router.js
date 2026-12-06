@@ -78,7 +78,9 @@
         await Plotly.newPlot(plot, copy.data, copy.layout, {...copy.config, responsive:true});
         plot.on('plotly_click', event => {
           const point = event.points[0];
-          if (document.body.dataset.summaryOnly !== 'true' && point?.data.meta === 'read-links' && point.customdata?.[1])
+          // Summary routes resolve to the matching table row; Full routes open
+          // its read page. Both modes use the same stable read identity.
+          if (point?.data.meta === 'read-links' && point.customdata?.[1])
             location.hash = '#/barcode/' + point.customdata[0] + '/read/' + point.customdata[1];
         });
       }

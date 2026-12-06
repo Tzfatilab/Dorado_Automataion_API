@@ -50,6 +50,9 @@ def text_outputs(root):
 def retained_text(results_root, filename):
     """Read a retired text report from its verified workbook copy."""
     root = Path(results_root)
+    native = list(source_files(root, filename))
+    if len(native) == 1:
+        return native[0].read_text(encoding='utf-8-sig')
     for path in (root / 'nanotel/nanotel_results.xlsx', root / 'nanotel_results.xlsx',
                  root / 'nanotel_summary.xlsx'):
         if not path.is_file():

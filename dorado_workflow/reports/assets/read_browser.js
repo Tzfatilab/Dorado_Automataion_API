@@ -176,7 +176,9 @@
       ...(noTvr&&!withTsq?[densityColumn('exact_density','Canonical repeat (%)')]:[column('canonical','Canonical repeat (%)',pct)]),
       column('read_status','Status'),
       column('filter_reason','Filtration reason'),
-      column('chromosomes','Chromosome',value=>value.join(', ')||'Unavailable',value=>value.join(', ')||'Unavailable'),
+      ...(detailRows.some(read=>Array.isArray(read.chromosomes)&&read.chromosomes.length)
+        ? [column('chromosomes','Chromosome',value=>value.join(', ')||'Unavailable',value=>value.join(', ')||'Unavailable')]
+        : []),
       ...(!noTvr?[column('tvr_patterns','TVR patterns',value=>Array.isArray(value)?value.join(', '):'Unavailable')]:[])];
     tableHead.replaceChildren(...columns.map(c=>{const th=node('th',c.title);th.dataset.columnKey=c.key;return th;}));
     const readTableNote =
@@ -218,6 +220,8 @@
     const sizeColumns=records=>{
       columnSizes=columns.map(c=>{
         measure.font='700 14px "Segoe UI", Arial, sans-serif';
+        // Headings may wrap between words; never reserve their full sentence.
+        // Keep each word and the filter arrow readable at the minimum width.
         let wordWidth=Math.max(...c.title.split(/\s+/).map(word=>measure.measureText(word).width));
         measure.font='14px "Segoe UI", Arial, sans-serif';
         let contentWidth=0;
@@ -604,8 +608,9 @@
     summaryCard('Canonical content',pct(read.canonical),'Share matching the standard repeat','read-summary-green');
     }
     // Keep separate assignments separate rather than invent chromosome-arm pairs.
-    const chromosome=read.chromosomes.join(', ')||'Unavailable';
-    summaryCard('Mapping',chromosome,'Chromosome end assigned by alignment','read-summary-green');
+    if (Array.isArray(read.chromosomes) && read.chromosomes.length) {
+      summaryCard('Mapping',read.chromosomes.join(', '),'Chromosome end assigned by alignment','read-summary-green');
+    }
     const statusText=read.plot_only?'Data unavailable':source.page.dataset.kmEnabled==='true'?read.read_status:
       read.excluded?'Excluded by filtering':null;
     if (statusText && statusText !== 'Included') {

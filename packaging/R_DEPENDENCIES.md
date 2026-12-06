@@ -100,26 +100,16 @@ dependency is missing, it stops with a message listing the missing packages and 
 to repair the Conda environment. This keeps dependency versions under Conda's control and allows the
 workflow to run without internet access. A packaged-resource test protects this policy.
 
-## Representative Execution Test Status
+## Current and historical test scope
 
-Sanitized team-supplied FASTQ and BAM fixtures and a gated integration test now cover NanoTel
-`--summary_only`, active `--analysis` output generation, NanoTel filtration, aligned-BAM summary
-generation, mapping, BAM filtering, and the absence of methylation tags. On 2026-08-05, the original
-three tests passed in an isolated Linux
-Micromamba environment containing the dependency set declared by the draft recipe. On 2026-08-06,
-they passed both conda-build's installed-package tests and an independent clean installation of the
-built package. Approved scientific regression values are recorded in
-`tests/fixtures/integration/expected_results.json`; build details are in
-`BIOCONDA_BUILD_REHEARSAL.md`. On 2026-08-09, the extended suite including the new `--analysis`
-assertions passed in 73 seconds in a fresh Linux environment containing the recipe's declared R
-dependencies. The next package build will repeat these assertions against the installed package.
+Temporary development report/CLI tests are not distributed in this checkout.
+The draft recipe retains installed-package and dependency smoke checks.
 
-The analysis assertion is a structural smoke test based on five detected reads and one final row. It
-does not validate a scientific estimate. That historical smoke test did not exercise KM reporting.
-Focused KM checks now run with `python -m unittest discover -s tests -p test_km_reporting.py -v`
-(set `RSCRIPT` to the Rscript executable if it is not on PATH). They use deterministic survival
-fixtures, reporting-boundary checks, and per-barcode report checks rather than research
-simulations. Scientific approval of the reporting policy remains pending.
+The real-data integration and focused KM suites described in earlier packaging
+notes are not included in this checkout. The Linux build results recorded in
+`BIOCONDA_BUILD_REHEARSAL.md` are historical evidence, not commands or fixtures
+that can currently be reproduced from this repository. A fresh installed-package
+and representative sequencing-data validation is required before release.
 
 Additional test coverage is still needed for:
 

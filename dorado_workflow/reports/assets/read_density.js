@@ -302,7 +302,8 @@ window.renderReadTracks = (parent, read, options = {}) => {
   const tracksHeight = 125 + mappingRows*64;
   const densityHeight = narrow ? 360 : 300;
   const plotHeight = tracksHeight + 45 + densityHeight;
-  const height = 55 + bottomMargin + plotHeight;
+  const topMargin = 24;
+  const height = topMargin + bottomMargin + plotHeight;
   // Plotly's inner container uses height:100%; give it a definite parent height
   // to prevent a large empty area beneath the SVG in the reusable read shell.
   chart.style.height = height + 'px';
@@ -389,7 +390,7 @@ window.renderReadTracks = (parent, read, options = {}) => {
   }
   Plotly.newPlot(chart, traces, {
     template: 'plotly_white', height, barmode: 'overlay',
-    margin: {l: 130, r: narrow ? 25 : 270, t: 55, b: bottomMargin},
+    margin: {l: 130, r: narrow ? 25 : 270, t: topMargin, b: bottomMargin},
     font: {family: 'Segoe UI, Arial', color: '#14263c'},
     xaxis: {domain: [0, 1], range: [0, extent], anchor: 'y', showticklabels: false, matches: 'x2'},
     yaxis: {domain: [(tracksHeight+45)/plotHeight, 1], range: [-0.035, 1.18], title: {text: 'Density'}, dtick: 0.2},

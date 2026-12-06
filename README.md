@@ -104,10 +104,11 @@ changing them requires a new NanoTel detection run. The recorded trimming state
 is reused when available; legacy projects may require confirmation of whether
 the reads were trimmed.
 
-Recalculation uses the original before-filter NanoTel CSVs or retained source
-worksheets in `nanotel_results.xlsx` (full report) or `nanotel_summary.xlsx`
-(Summary only), together with the original analysis settings. A standalone
-dashboard or presentation-only browser export is insufficient.
+Reanalysis uses original before-filter NanoTel CSVs, including native sources
+compressed in `results/nanotel/supporting_data/source_data.zip`, together with
+the recorded settings. Legacy source worksheets remain supported. New Excel
+files are presentation reports: keep the complete results folder for reanalysis;
+a standalone dashboard or workbook is insufficient.
 Mapping recalculation reuses the original unfiltered BAMs and alignment summary
 in `processing/aligned`, applying the current filters without running alignment
 again. Already filtered mapping outputs or Excel alone are insufficient; missing
@@ -120,12 +121,12 @@ links, or ZIP extraction; keep that project available for future rebuilds.
 A full report can reuse saved read sequences and detail tracks. Recalculation
 does not recreate details that were never exported by the original run.
 
-On a successful full recalculation, `results/nanotel` contains only
-`dashboard.html` and `nanotel_results.xlsx`. Temporary raw/filtered CSVs and
-run statistics are retained in hidden Excel source sheets and removed after
-verification. Original read-detail references are also retained in Excel;
-no per-barcode folders or separate `report_sources.json` are needed in the
-completed output. Logs and configuration remain in the technical directories.
+A completed full reanalysis contains its dashboard, `nanotel_results.xlsx`,
+and one internal `supporting_data/source_data.zip` archive. The archive retains
+exact native numeric tables, analysis fields and original detail references.
+Loose sources are removed only after the archive has been saved and verified.
+Logs and configuration remain in the technical directories. Legacy workbook-only
+sources are retained separately under `reports/post_analysis_sources`.
 
 ### View results
 
@@ -143,14 +144,20 @@ and exclusions do not modify that automatic workbook.
 The unified Excel workbook combines before/after filtration data in one sheet
 per barcode, using a filtration-status column. The summary distinguishes exact,
 mismatch and TVR-inclusive measurements, their measured-read denominators and
-short-telomere percentages before/after filtration. Medians are reported only
-before filtration, in both Excel and the dashboard. TVR-positive read counts
-are included in Excel only. Source tables are retained in hidden worksheets;
-redundant per-barcode summary CSVs are removed only after their contents are
-verified against the saved workbook. Missing measurements remain **Unavailable**.
+short-telomere percentages. Barcode summary medians and short percentages use
+after-filtration reads; per-barcode sheets retain all detected reads and their
+filtration status. Excel is written row by row with centered cells and grouped
+measurement headers. Raw sources are retained outside Excel in the verified
+compressed source archive. Missing measurements remain **Unavailable**.
+Original FASTQ inputs are not copied into `original_reads` in either Full or
+Summary mode; keep the original input folder for access to those sequences.
+Summary-only runs also remove local `reads` copies after successful report
+publication. Numeric summaries and saved mapping results remain available for
+reanalysis.
 
-Fast report checks: `python scripts/check_unified_report.py` builds and verifies
-small temporary reports without running basecalling or NanoTel detection.
+`barcode_summary.pdf` is saved automatically beside the Excel workbook in Full
+and Summary modes, including CLI runs. It uses the same summary values and
+grouped headers, with landscape pages and repeated headings for longer tables.
 
 ### Settings and profiles
 
@@ -189,8 +196,8 @@ run does not change that run's parameters.
 
 ## Run backend commands
 
-Run these commands from the repository root. Global options `--config` and
-`--output-dir` must precede the subcommand.
+Run these commands from the repository root. Common options `--config` and
+`--output-dir` are accepted before or after the subcommand.
 
 ```sh
 python -m dorado_workflow.main --help
@@ -202,15 +209,34 @@ python -m dorado_workflow.main --config lab_config.json --output-dir runs r-anal
 ```
 
 The existing commands are `pod5`, `fastq`, `nanotel`, `align` and `r-analysis`.
-The existing organisms are `mouse`, `human` and `zebrafish`. `r-analysis` keeps its
+The built-in organisms are `mouse`, `human` and `zebrafish`; `--organism` also
+accepts registered reference keys from the configuration. Omit it to retain the
+configured default organism and its kit/analysis settings. `r-analysis` keeps its
 `--no-filtration`, `--no-mapping` and `--no-methylation` switches. Use an individual
 subcommand's `--help` for its arguments. The installed `telomere-analyzer` command
 launches the GUI; it does not accept these backend subcommands.
 
 The FASTQ workflow prepares barcode inputs, runs NanoTel, aligns and filters.
-The `nanotel` command expects a directory containing barcode folders. The POD5
-backend command uses the operator's existing defaults; it does not expose GUI
-methylation/mapping switches. Select those options through the GUI when needed.
+After successful telomere post-analysis, the shared workflow publishes the
+dashboard and Excel workbook for both CLI and GUI runs, in Full or Summary mode.
+No manual `publish_run_report` call is needed. An export failure returns a failed
+workflow status while retaining completed scientific outputs for recovery.
+Use `--summary-only` or `--full` and `--include-km` or `--no-include-km` to override
+saved report settings. Other thresholds, TVR/TSQ sequences, mismatch settings,
+tool paths and kits are read from `--config` through the shared configuration manager.
+POD5 accepts `--mapping`, `--methylation` and `--align-during-basecalling`.
+Methylation requires `basecalling.modified_bases` in the config. FASTQ mapping
+defaults to on and can be disabled with `--no-mapping`; POD5 mapping defaults to
+off unless requested directly or through methylation/basecalling alignment.
+For already aligned BAM inputs with modification tags, use `fastq ...
+--has-methylation --bam-is-aligned`; FASTQ files cannot provide those tags.
+The `nanotel` command expects barcode folders and performs detection only in
+Full mode. Its Summary mode also runs filtering to produce the compact reports.
+The CLI currently has no saved-project Reanalyze command or named GUI-profile
+selector. `r-analysis` operates on an existing analysis workspace, not as a
+replacement for restoring an archived project. Supply workflow configuration
+JSON explicitly; GUI App Settings and the selected GUI profile are not loaded
+automatically by backend commands.
 The raw NanoTel CLI remains available as `Rscript dorado_workflow/data/NanoTel.R --help`.
 
 Example barcode layout:
@@ -270,10 +296,16 @@ Default layout (directory names can be configured):
   logs/
 ```
 
-Full mode retains per-barcode NanoTel outputs. Summary mode packages raw and
-filtered CSV data into `nanotel_summary.xlsx`, then cleans the temporary NanoTel
-tree only after saving succeeds. CSV column names, worksheet layout and existing
-output filenames are preserved. `nanotel_summary_statistics.csv` retains its
+Full and Summary use one streaming Excel writer. Native raw and filtered CSVs,
+analysis metadata and saved barcode figures are compressed under
+`nanotel/supporting_data/source_data.zip` after publication. Per-read motif and
+density tracks retain their existing native storage and are omitted from
+Summary loading when compact summaries suffice. Imported Full read tracks are
+spilled to a temporary file between barcodes; HTML payloads are also written
+incrementally. Temporary files are released on completion or failure, trading
+temporary disk space for bounded track memory. No source-fact cells
+or detailed motif arrays are embedded in newly generated Excel workbooks.
+Visible worksheet values and existing output filenames are preserved. `nanotel_summary_statistics.csv` retains its
 threshold-dependent `below_<threshold>bp_pct` column. Alignment writes a temporary
 BAM and publishes the final filename only if every pipeline tool succeeds.
 
@@ -286,7 +318,7 @@ BAM and publishes the final filename only if every pipeline tool succeeds.
 - `dorado_workflow/r_analysis/functions/`: downstream calculations and filtering.
   `calculate_nanotel_summary_stats()` performs calculation without file output;
   its existing caller handles writing and logging.
-- `dorado_workflow/reports/nanotel_workbook.py`: Excel rendering from CSV results.
+- `dorado_workflow/reports/exports/`: shared streaming Excel report rendering.
 - `dorado_workflow/utils/`: logging, command execution, quoting, cancellation,
   numerical-setting validation and operational constants.
 - `dorado_gui/services/`: GUI-to-workflow settings and dispatch.
@@ -295,26 +327,31 @@ BAM and publishes the final filename only if every pipeline tool succeeds.
 
 ## Verification
 
-```sh
-python -m unittest discover -s tests -v
-Rscript tests/test_analysis_results.R
-```
-
-The R check calls production calculations on synthetic canonical, mismatch,
-TVR, TVR-with-mismatch and non-telomeric reads. It compares per-read results,
-per-barcode filtering and summary statistics with a captured baseline, including
-missing observations. It does not run plotting or parallel chunk workers.
-The Python checks cover workbook content/formatting, GUI presentation, settings,
-command failures, cancellation and synthetic minimap2/samtools alignment.
-See [test notes](tests/README.md). Tests do not replace validation on a representative
-real sequencing run or establish biological accuracy.
+Before release, validate an installed package and a representative sequencing
+run in Full and Summary modes. Check the generated HTML, Excel and PDF, then
+reload the saved results to confirm that reanalysis preserves source values.
+Temporary development test scripts are not distributed in this checkout.
 
 ## Follow-up work
 
 Review these separately before changing scientific behavior:
 
+- Barcode-level concurrency is not implemented: NanoTel barcodes run sequentially,
+  while each barcode can use R workers internally. The legacy
+  `processing_options.parallel_processing` and `max_parallel_workers` settings
+  do not currently enable simultaneous barcode execution.
 - Reconcile `read_length` and `min_read_length` precedence between GUI and R.
 - Investigate exact TVR matching when patterns are supplied as a scalar string
   rather than a list; the core R branches are not identical.
 - Validate full plotting, parallel processing, mapping and methylation on real
   lab data, including truncated/compressed FASTQ inputs and missing-value cases.
+
+Supporting data is stored directly in `results/supporting_data/`. Reanalyze also
+recognizes older `results/nanotel/supporting_data/` projects. Keep this folder
+with the results when moving a saved project.
+
+Summary mode retains compact per-read mismatch composition counts, so the
+Mismatch patterns chart remains available when one-mismatch analysis was
+requested and complete measurements exist. No match positions are stored.
+These counts also support new filter selections during Reanalyze. Older
+Summary runs without motif details or these counts cannot reconstruct the chart.

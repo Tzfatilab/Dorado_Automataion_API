@@ -7,18 +7,18 @@ Command-line interface for the Dorado workflow system.
 
 Usage:
     # POD5 workflow (complete pipeline)
-    telomere-analyzer pod5 Trial_75 /path/to/pod5 --organism mouse
+    python -m dorado_workflow.main pod5 Trial_75 /path/to/pod5 --organism mouse
 
     # FASTQ workflow (from MinKNOW output)
-    telomere-analyzer fastq Trial_75 /path/to/fastq --organism mouse
+    python -m dorado_workflow.main fastq Trial_75 /path/to/fastq --organism mouse
 
     # Single process execution
-    telomere-analyzer nanotel Trial_75 /path/to/fastq
-    telomere-analyzer align Trial_75 /path/to/fastq --organism mouse
-    telomere-analyzer r-analysis Trial_75 --filtration --mapping --methylation
+    python -m dorado_workflow.main nanotel Trial_75 /path/to/fastq
+    python -m dorado_workflow.main align Trial_75 /path/to/fastq --organism mouse
+    python -m dorado_workflow.main r-analysis Trial_75 --filtration --mapping --methylation
 
     # Show version
-    telomere-analyzer --version
+    python -m dorado_workflow.main --version
 """
 
 import sys
@@ -37,6 +37,7 @@ from dorado_workflow.operators.workflow_operator import WorkflowOperator
 from dorado_workflow.processors.base import WorkflowContext
 from dorado_workflow.utils.command_executor import CommandExecutor
 from dorado_workflow.utils.logger import WorkflowLogger
+from dorado_workflow.utils.cancellation import WorkflowCancelled
 
 
 def setup_context(
@@ -98,6 +99,17 @@ def setup_context(
     return context
 
 
+def _cli_context(args):
+    """Use saved organism defaults unless explicitly overridden on the CLI."""
+    context = setup_context(args.trial_name, args.output_dir, args.config,
+                            organism=getattr(args, 'organism', None))
+    overrides = {name: getattr(args, name) for name in ('summary_only', 'include_km')
+                 if getattr(args, name, None) is not None}
+    if overrides:
+        context.config_manager.update_nanotel_params(overrides)
+    return context
+
+
 def cmd_pod5_workflow(args) -> int:
     """Execute POD5 complete workflow.
 
@@ -107,12 +119,17 @@ def cmd_pod5_workflow(args) -> int:
     Returns:
         Exit status: zero for success and nonzero for failure.
     """
-    context = setup_context(args.trial_name, args.output_dir, args.config, organism=args.organism)
+    context = _cli_context(args)
+    if getattr(args, 'methylation', False) and not context.config_manager.get_basecalling_params().get('modified_bases'):
+        raise ValueError('--methylation requires basecalling.modified_bases in the config.')
     operator = WorkflowOperator(context)
 
     success = operator.run_pod5_workflow(
         pod5_input=args.input,
-        organism=args.organism
+        organism=context.config_manager.get_current_organism(),
+        run_mapping=getattr(args, 'mapping', False),
+        methylation_enabled=getattr(args, 'methylation', False),
+        align_during_basecalling=getattr(args, 'align_during_basecalling', False),
     )
 
     return 0 if success else 1
@@ -127,13 +144,26 @@ def cmd_fastq_workflow(args) -> int:
     Returns:
         Exit status: zero for success and nonzero for failure.
     """
-    context = setup_context(args.trial_name, args.output_dir, args.config, organism=args.organism)
+    if getattr(args, 'has_methylation', False) and not getattr(args, 'mapping', True):
+        raise ValueError('--has-methylation requires mapping; remove --no-mapping.')
+    if getattr(args, 'has_methylation', False) and not getattr(args, 'bam_is_aligned', False):
+        raise ValueError('--has-methylation requires --bam-is-aligned and BAM input with saved reference alignments.')
+    if getattr(args, 'bam_is_aligned', False) and not getattr(args, 'has_methylation', False):
+        raise ValueError('--bam-is-aligned is used with --has-methylation; ordinary mapping uses fresh subtelomeric queries.')
+    if getattr(args, 'has_methylation', False):
+        source = Path(args.input)
+        has_bam = source.suffix.lower() == '.bam' if source.is_file() else any(source.rglob('*.bam'))
+        if not has_bam:
+            raise ValueError('--has-methylation requires BAM input with modified-base tags; FASTQ has no methylation tags.')
+    context = _cli_context(args)
     operator = WorkflowOperator(context)
 
     success = operator.run_nanotel_workflow(
         path_input=args.input,
-        organism=args.organism,
-        run_mapping=True,
+        organism=context.config_manager.get_current_organism(),
+        run_mapping=getattr(args, 'mapping', True),
+        has_methylation=getattr(args, 'has_methylation', False),
+        bam_is_aligned=getattr(args, 'bam_is_aligned', False),
     )
 
     return 0 if success else 1
@@ -148,7 +178,7 @@ def cmd_nanotel_only(args) -> int:
     Returns:
         Exit status: zero for success and nonzero for failure.
     """
-    context = setup_context(args.trial_name, args.output_dir, args.config)
+    context = _cli_context(args)
     operator = WorkflowOperator(context)
 
     success = operator.run_nanotel_only(fastq_input=args.input)
@@ -165,12 +195,12 @@ def cmd_alignment_only(args) -> int:
     Returns:
         Exit status: zero for success and nonzero for failure.
     """
-    context = setup_context(args.trial_name, args.output_dir, args.config, organism=args.organism)
+    context = _cli_context(args)
     operator = WorkflowOperator(context)
 
     success = operator.run_alignment_only(
         fastq_input=args.input,
-        organism=args.organism
+        organism=context.config_manager.get_current_organism()
     )
 
     return 0 if success else 1
@@ -185,7 +215,9 @@ def cmd_r_analysis_only(args) -> int:
     Returns:
         Exit status: zero for success and nonzero for failure.
     """
-    context = setup_context(args.trial_name, args.output_dir, args.config)
+    if not any((args.filtration, args.mapping, args.methylation)):
+        raise ValueError('Select at least one post-analysis stage.')
+    context = _cli_context(args)
     operator = WorkflowOperator(context)
 
     success = operator.run_r_analysis_only(
@@ -207,26 +239,27 @@ def main():
         None.
     """
     parser = argparse.ArgumentParser(
+        prog='python -m dorado_workflow.main',
         description="Dorado Workflow - Nanopore sequencing data processing pipeline",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   # Complete POD5 workflow
-  telomere-analyzer pod5 Trial_75 /data/pod5_files --organism mouse
+  python -m dorado_workflow.main pod5 Trial_75 /data/pod5_files --organism mouse
 
   # FASTQ workflow (from MinKNOW)
-  telomere-analyzer fastq Trial_75 /data/fastq_pass --organism human
+  python -m dorado_workflow.main fastq Trial_75 /data/fastq_pass --organism human
 
   # Single processes
-  telomere-analyzer nanotel Trial_75 /data/fastqs
-  telomere-analyzer align Trial_75 /data/fastqs --organism mouse
+  python -m dorado_workflow.main nanotel Trial_75 /data/fastqs
+  python -m dorado_workflow.main align Trial_75 /data/fastqs --organism mouse
 
   # R analysis - all three by default
-  telomere-analyzer r-analysis Trial_75
+  python -m dorado_workflow.main r-analysis Trial_75
 
   # R analysis - selective (use --no-* flags to skip)
-  telomere-analyzer r-analysis Trial_75 --no-mapping --no-methylation  # filtration only
-  telomere-analyzer r-analysis Trial_75 --no-filtration                 # mapping & methylation only
+  python -m dorado_workflow.main r-analysis Trial_75 --no-mapping --no-methylation  # filtration only
+  python -m dorado_workflow.main r-analysis Trial_75 --no-filtration                 # mapping & methylation only
         """
     )
 
@@ -244,8 +277,14 @@ Examples:
     )
     parser_pod5.add_argument('trial_name', help='Trial name (e.g., Trial_75)')
     parser_pod5.add_argument('input', help='Path to POD5 input (file or directory)')
-    parser_pod5.add_argument('--organism', choices=['mouse', 'human', 'zebrafish'], default='mouse',
-                             help='Organism type for reference selection')
+    parser_pod5.add_argument('--organism', default=None,
+                             help='Reference key from config (e.g. human or reference_custom); default: saved organism')
+    parser_pod5.add_argument('--mapping', action=argparse.BooleanOptionalAction, default=False,
+                             help='Map subtelomeric queries (default: off)')
+    parser_pod5.add_argument('--methylation', action='store_true',
+                             help='Analyze modified bases; requires configured modified-base calling and mapping tools')
+    parser_pod5.add_argument('--align-during-basecalling', action='store_true',
+                             help='Align during basecalling; also enables downstream mapping')
     parser_pod5.set_defaults(func=cmd_pod5_workflow)
 
     # FASTQ workflow
@@ -254,9 +293,15 @@ Examples:
         help='Run FASTQ workflow (nanotel -> align -> R filtration)'
     )
     parser_fastq.add_argument('trial_name', help='Trial name (e.g., Trial_75)')
-    parser_fastq.add_argument('input', help='Path to FASTQ directory')
-    parser_fastq.add_argument('--organism', choices=['mouse', 'human', 'zebrafish'], default='mouse',
-                              help='Organism type for reference selection')
+    parser_fastq.add_argument('input', help='Path to FASTQ or BAM input')
+    parser_fastq.add_argument('--organism', default=None,
+                              help='Reference key from config (e.g. human or reference_custom); default: saved organism')
+    parser_fastq.add_argument('--mapping', action=argparse.BooleanOptionalAction, default=True,
+                              help='Run chromosome mapping (default: on; --no-mapping skips it)')
+    parser_fastq.add_argument('--has-methylation', action='store_true',
+                              help='Aligned BAM input contains modified-base tags; requires --bam-is-aligned')
+    parser_fastq.add_argument('--bam-is-aligned', action='store_true',
+                              help='BAM input already has reference alignments (used with --has-methylation)')
     parser_fastq.set_defaults(func=cmd_fastq_workflow)
 
     # NanoTel only
@@ -275,8 +320,8 @@ Examples:
     )
     parser_align.add_argument('trial_name', help='Trial name')
     parser_align.add_argument('input', help='Path to FASTQ directory')
-    parser_align.add_argument('--organism', choices=['mouse', 'human', 'zebrafish'], default='mouse',
-                              help='Organism type for reference selection')
+    parser_align.add_argument('--organism', default=None,
+                              help='Reference key from config (e.g. human or reference_custom); default: saved organism')
     parser_align.set_defaults(func=cmd_alignment_only)
 
     # R analysis only
@@ -293,6 +338,24 @@ Examples:
                           help='Skip methylation analysis (default: run methylation)')
     parser_r.set_defaults(func=cmd_r_analysis_only)
 
+    # Accept common options before or after the subcommand without replacing
+    # values already parsed by the parent parser.
+    for command in (parser_pod5, parser_fastq, parser_nanotel, parser_align, parser_r):
+        command.add_argument('--config', default=argparse.SUPPRESS, help='Path to workflow config JSON')
+        command.add_argument('--output-dir', default=argparse.SUPPRESS, help='Base output directory')
+        if command in (parser_nanotel, parser_r):
+            command.add_argument('--organism', default=None,
+                                 help='Reference key from config; default: saved organism')
+        if command is not parser_align:
+            mode = command.add_mutually_exclusive_group()
+            mode.add_argument('--summary-only', dest='summary_only', action='store_true',
+                              help='Write compact dashboard and workbook after filtering')
+            mode.add_argument('--full', dest='summary_only', action='store_false',
+                              help='Use Full mode (nanotel alone still performs detection only)')
+            command.set_defaults(summary_only=None)
+            command.add_argument('--include-km', action=argparse.BooleanOptionalAction, default=None,
+                                 help='Include KM results; default: saved config setting')
+
     # Parse arguments
     args = parser.parse_args()
 
@@ -300,7 +363,7 @@ Examples:
     try:
         exit_code = args.func(args)
         sys.exit(exit_code)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, WorkflowCancelled):
         print("\n\nWorkflow interrupted by user")
         sys.exit(130)
     except Exception as e:

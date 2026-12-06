@@ -177,33 +177,13 @@ def run_pipeline(
         return (1, "No workflow selected")
 
     check_cancelled()
-    # Generate once, after filtering/mapping finish, in the existing worker thread.
-    # A display/export failure must not discard successful scientific results.
-    report_warning = ""
-    if result and do_nanotel and summary_only:
-        from dorado_workflow.reports.shared.report_identity import summary_dashboard_path
-        summary_path = summary_dashboard_path(context.path_manager.get_r_analysis_dir_path())
-        log(f"Summary only: Excel and compact dashboard saved; detailed NanoTel outputs skipped.")
-        if summary_path.is_file():
-            log(f"Summary dashboard: {summary_path}")
-            if report_cb:
-                report_cb(str(summary_path))
-    if result and do_nanotel and not summary_only:
-        try:
-            report_path = _write_full_report(context, log, check_cancelled)
-            if report_cb:
-                report_cb(str(report_path))
-        except WorkflowCancelled:
-            raise
-        except Exception as exc:
-            report_warning = f"\nDashboard/Excel export could not be completed: {exc}"
-            log(report_warning.strip())
-            # Preserve the location and exception type, not only its message.
-            # This makes intermittent report failures diagnosable after the GUI closes.
-            import traceback
-            log(traceback.format_exc())
-    status, message = _finish_pipeline_run(result, run_started_at, context, log)
-    return status, message + report_warning
+    # The shared workflow publishes reports once. The GUI only opens the result.
+    if result and do_nanotel and report_cb:
+        analysis = operator.get_result('r_analyzer')
+        report_path = analysis.get_output('dashboard') if analysis else None
+        if report_path:
+            report_cb(str(report_path))
+    return _finish_pipeline_run(result, run_started_at, context, log)
 
 
 def _make_log_callback(log_cb):
@@ -969,35 +949,10 @@ def _run_post_analysis(*, project_path, output_dir, organism, summary_only, read
                                        run_mapping=mapping)
     if result is None:
         return (1, "Post-analysis failed; original project was not modified. Inspect the run log.")
-    from dorado_workflow.reports.shared.report_identity import summary_dashboard_path
-    dashboard = (summary_dashboard_path(context.path_manager.get_r_analysis_dir_path())
-                 if summary_only else _write_full_report(context, log, check_cancelled))
-    if not dashboard.is_file():
+    dashboard = result.get_output('dashboard')
+    if dashboard is None or not dashboard.is_file():
         return (1, "Post-analysis finished without a dashboard; inspect the run log.")
-    if summary_only:
-        log(f"NanoTel summary (Excel): {dashboard.with_name('nanotel_summary.xlsx')}")
     if report_cb:
         report_cb(str(dashboard))
     log("Post-analysis complete: " + str(dashboard))
     return (0, "Your updated dashboard and Excel workbook are ready.")
-
-
-def _write_full_report(context, log, check_cancelled):
-    """Shared full dashboard/export publication for normal and resumed runs.
-
-    Args:
-        context: Shared workflow configuration, paths, logger and command executor.
-        log: Callback receiving user-visible progress messages.
-        check_cancelled: Callback raising when workflow cancellation is requested.
-
-    Returns:
-        Path to the completed full dashboard.
-    """
-    from dorado_workflow.operators.report_publication import publish_run_report
-    log("Generating All Barcodes dashboard and Excel workbook...")
-    report_path = Path(publish_run_report(context.path_manager.get_results_dir_path(),
-                                         context.path_manager.get_nanotel_output_dir_path(), progress=log, check_cancelled=check_cancelled))
-    check_cancelled()
-    log(f"All Barcodes report: {report_path}")
-    log(f"NanoTel summary (Excel): {report_path.with_name('nanotel_results.xlsx')}")
-    return report_path

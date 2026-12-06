@@ -571,12 +571,12 @@ class AdvancedSection:
             Checkbox controlling one-mismatch repeat detection.
         """
         self.allow_mismatch = QCheckBox("Allow 1 mismatch")
-        self.allow_mismatch.setChecked(False)
+        self.allow_mismatch.setChecked(True)
         self.allow_mismatch.setToolTip(
             "Allow one mismatch for canonical telomere patterns only. TVR and TSQ patterns always match exactly. Preset uses exact matching."
         )
         self.allow_mismatch.setStyleSheet(self.nanotel_mapping.styleSheet())
-        self._mismatch_before_preset = False
+        self._mismatch_before_preset = True
         return self.allow_mismatch
 
     def _build_short_telomere_threshold(self):

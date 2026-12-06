@@ -25,7 +25,7 @@ class BarcodeManager:
     """
 
     # Regex pattern for barcode extraction (case-insensitive)
-    BARCODE_PATTERN = re.compile(r'(bc|barcode)(\d+)', re.IGNORECASE)
+    BARCODE_PATTERN = re.compile(r'(?<![A-Za-z0-9])(bc|barcode)(\d+)(?![A-Za-z0-9])', re.IGNORECASE)
 
     def __init__(self):
         """Initialize the barcode manager.
@@ -63,32 +63,16 @@ class BarcodeManager:
         Returns:
             Extracted barcode (e.g., "barcode01") or None if not found
         """
-        path_obj = Path(path)
-
-        # First try the filename
-        match = self.BARCODE_PATTERN.search(path_obj.name)
-        if match:
-            prefix = match.group(1).lower()  # "bc" or "barcode"
-            number = match.group(2)  # "01", "02", etc.
-
-            # Standardize to "barcodeXX" format
-            if prefix == "bc":
-                return f"barcode{number}"
-            else:
-                return f"{prefix}{number}"
-
-        # If not in filename, try parent directory
-        if path_obj.parent.name:
-            match = self.BARCODE_PATTERN.search(path_obj.parent.name)
-            if match:
-                prefix = match.group(1).lower()
-                number = match.group(2)
-
-                if prefix == "bc":
-                    return f"barcode{number}"
-                else:
-                    return f"{prefix}{number}"
-
+        # Inspect only local labels. Explicit barcodeNN labels take precedence
+        # over abbreviated bcNN labels; run-ID fragments are never identities.
+        parts = re.split(r"[\\/]", str(path))
+        local = list(reversed(parts[-2:]))
+        for prefix in ('barcode', 'bc'):
+            pattern = rf"(?<![A-Za-z0-9]){prefix}([0-9]+)(?![A-Za-z0-9])"
+            for part in local:
+                match = re.search(pattern, part, re.I)
+                if match:
+                    return f"barcode{int(match.group(1)):02d}"
         return None
 
     def normalize_barcode(self, barcode: str) -> str:

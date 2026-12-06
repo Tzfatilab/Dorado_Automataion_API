@@ -113,23 +113,18 @@ find_files_by_pattern <- function(directory, pattern, recursive = TRUE) {
 # Inputs: file_path (File path)
 # Outputs: Normalized barcode label, or NA when not recognized.
 extract_barcode_from_path <- function(file_path) {
-  # First try filename - look for barcode pattern with zero-padding
-  barcode_match <- stringr::str_extract(basename(file_path),
-                                        "(?i)(?<![A-Za-z0-9])(?:barcode|bc)\\d+(?![A-Za-z0-9])")
-
-  if (!is.na(barcode_match)) {
-    number <- as.integer(stringr::str_extract(barcode_match, "\\d+"))
-    return(sprintf("barcode%02d", number))
-  }
-
-  # If filename doesn't have barcode, try parent directory
-  parent_dir <- basename(dirname(file_path))
-  barcode_match <- stringr::str_extract(parent_dir,
-                                        "(?i)(?<![A-Za-z0-9])(?:barcode|bc)\\d+(?![A-Za-z0-9])")
-
-  if (!is.na(barcode_match)) {
-    number <- as.integer(stringr::str_extract(barcode_match, "\\d+"))
-    return(sprintf("barcode%02d", number))
+  # Legacy files have no task metadata. Inspect only filename/immediate
+  # parent, preferring explicit barcode labels over abbreviated bc labels.
+  local_labels <- c(basename(file_path), basename(dirname(file_path)))
+  for (prefix in c("barcode", "bc")) {
+    pattern <- paste0("(?i)(?<![A-Za-z0-9])", prefix, "[0-9]+(?![A-Za-z0-9])")
+    for (label in local_labels) {
+      barcode_match <- stringr::str_extract(label, pattern)
+      if (!is.na(barcode_match)) {
+        number <- as.integer(stringr::str_extract(barcode_match, "[0-9]+"))
+        return(sprintf("barcode%02d", number))
+      }
+    }
   }
 
   warning("Could not extract barcode from: ", file_path)

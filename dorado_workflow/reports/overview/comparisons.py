@@ -19,6 +19,7 @@ def mismatch_composition(barcode):
     Returns:
         Composition record, or None when required exports are incomplete.
     """
+    from ..interactive.repeat_summary import summarize_mismatch_tracks
     population = barcode.metrics.get('filtered_length_records')
     if not population or population.status != 'available' or not population.value:
         return None
@@ -29,33 +30,14 @@ def mismatch_composition(barcode):
         read = reads.get(record['read_id'])
         if read is None:
             return None
-        track = read.tracks.get('motifs')
-        interval = read.calls.get('mismatch', {}).get('interval')
-        if (not track or track.status != 'available' or 'mismatch' not in track.value.get('methods', [])
-                or not interval or interval.status != 'available'):
+        compact = read.metrics.get('mismatch_summary')
+        summary = compact.value if compact and compact.status == 'available' else summarize_mismatch_tracks(read)
+        if summary is None:
             return None
-        start, end = interval.value['start'], interval.value['end']
-        spans, found = [], set()
-        for hit in track.value['matches']:
-            if (hit['method'] != 'mismatch' or hit['role'] != 'canonical'
-                    or hit['end'] <= start or hit['start'] >= end):
-                continue
-            motif, observed = hit.get('motif'), hit.get('matched_sequence')
-            if not isinstance(motif, str) or not isinstance(observed, str) or not observed:
-                return None
-            # A clipped hit does not establish which motif bases were absent;
-            # retain its context but never classify clipping as a mismatch.
-            full_match = len(motif) == len(observed)
-            variant = full_match and observed != motif
-            label = ('Mismatch' if variant else motif + ' (canonical)'
-                     if full_match else 'Partial canonical matches')
-            spans.append((label, hit['start'], hit['end']))
-            matches[label] += 1
-            if variant:
-                found.add(observed)
-        bases.update(motif_base_counts(start, end, spans))
-        with_mismatch += bool(found)
-        motifs.update(found)
+        bases.update(summary['base_counts'])
+        matches.update(summary['match_counts'])
+        motifs.update(summary['mismatch_motifs'])
+        with_mismatch += bool(summary['mismatch_motifs'])
     return dict(barcode=barcode.label, total=len(population.value), with_mismatch=with_mismatch,
                 base_counts=dict(bases), motifs=dict(motifs), match_counts=dict(matches),
                 method='mismatch')
@@ -194,6 +176,8 @@ def overview_composition_section(data, requested=None):
     if requested is False and not mismatch_mode:
         return composition_section(None, number=4, title='TVR patterns', requested=False)
     rows = data['mismatch_composition'] if mismatch_mode else data['composition']
+    if not rows:
+        return ''
     count_field = 'with_mismatch' if mismatch_mode else 'with_tvr'
     pooled = None
     if rows:
@@ -213,7 +197,7 @@ def overview_composition_section(data, requested=None):
             'const figure=JSON.parse(plot.nextElementSibling.textContent);'
             'Plotly.newPlot(plot,figure.data,figure.layout,{responsive:true,displaylogo:false});})();</script></section>')
     omitted = data['mismatch_omitted'] if mismatch_mode else data['omitted']
-    if omitted:
+    if omitted and section:
         coverage = (f"Showing {len(rows)} barcodes and {pooled['total']:,} post-filtered reads with complete motif exports. "
                     if pooled else "No barcodes have complete motif exports. ")
         section = section.replace('</section>', '<p class="note">' + coverage +
@@ -248,6 +232,13 @@ def comparison_figures(run, data=None):
             colorbar=dict(title="Average telomere<br>length (kb)"),
             hovertemplate="%{y} / %{x}<br>Average: %{z:.3f} kb<br>%{customdata} reads<extra></extra>"))
     heatmap.update_layout(xaxis_title="Chromosome",yaxis_title="Barcode",yaxis_autorange="reversed")
-    return [(4,"Mismatch patterns" if data.get('repeat_method') == 'mismatch' else variant_panel_title(run.settings),None,overview_composition_section(data, requested=variants_enabled(run.settings))),
-            (5,"Average Telomere Length by Chromosome and Barcode",heatmap,
-             "Post-filtered telomere lengths; explicit chromosome annotations or chrN/chrN_Head/chrN_Tail labels. Cross-chromosome ambiguous reads excluded; gaps mean unavailable.")]
+    panels = []
+    composition = overview_composition_section(data, requested=variants_enabled(run.settings))
+    if composition:
+        panels.append((4, "Mismatch patterns" if data.get('repeat_method') == 'mismatch' else variant_panel_title(run.settings),
+                       None, composition))
+    from ..shared.barcode_statistics import mapping_statistics_available
+    if cells and mapping_statistics_available(run):
+        panels.append((5, "Average Telomere Length by Chromosome and Barcode", heatmap,
+                       "Post-filtered telomere lengths; explicit chromosome annotations or chrN/chrN_Head/chrN_Tail labels. Cross-chromosome ambiguous reads excluded; gaps mean unavailable."))
+    return panels

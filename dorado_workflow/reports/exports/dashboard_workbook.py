@@ -1,19 +1,19 @@
 """Automatic scientific workbook accompanying each generated dashboard."""
-import json
 import math
 import os
-from dataclasses import asdict, is_dataclass
+import re
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from ..reads.browser import read_rows
+from ..reads.browser import read_populations
 from ..shared.short_telomeres import short_cutoff_bp
 from ..shared.organism import show_km
-from .source_policy import km_reference, km_description
-from ..shared.barcode_statistics import barcode_key_statistics
+from .source_policy import km_description
+from ..shared.barcode_statistics import barcode_key_statistics, mapping_statistics_available
 
 MISSING = 'Unavailable'
 EMPTY = 'Not applicable'
@@ -44,7 +44,7 @@ def numeric(v):
 
 
 def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=None, progress=None, check_cancelled=None):
-    """Build the shared visible layout, optionally retaining hidden source sheets.
+    """Stream the visible report; original reanalysis sources remain in the project.
 
     Args:
         run: Imported run model containing barcodes, reads and source evidence.
@@ -53,61 +53,71 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
         comparisons: Precomputed report comparisons; reused when supplied. Default: None.
 
     Returns:
-        Workbook containing barcode summaries, read tables and source facts.
+        Write-only workbook containing barcode summaries and read tables.
     """
     progress = progress or (lambda message: None)
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     include_km = show_km(run)
-    progress('Excel: writing barcode tables and source facts')
-    wb = workbook if workbook is not None else Workbook()
-    if workbook is None:
-        wb.remove(wb.active)
+    progress('Excel: streaming barcode tables')
+    wb = workbook if workbook is not None else Workbook(write_only=True)
+    if not wb.write_only:
+        raise ValueError('Source workbooks must be retained separately from the report.')
+    next_rows, widths = {}, {}
+    centered = Alignment(horizontal='center', vertical='center')
+    heading_alignment = Alignment(wrap_text=True, horizontal='center', vertical='center')
+    heading_font = Font(bold=True, color='FFFFFFFF')
+    heading_fill = PatternFill('solid', fgColor='FF18324D')
 
-    next_rows = {}
+    def cells(ws, row, formats=None, header=False):
+        result = []
+        for column, v in enumerate(row, 1):
+            if isinstance(v, str) and len(v) > 32767:
+                raise ValueError(f'Excel cell limit exceeded in {ws.title}; retain this value in source data.')
+            c = WriteOnlyCell(ws, value=v)
+            c.alignment = heading_alignment if header or (ws.title == 'Definitions' and column == 2) else centered
+            if header:
+                c.font, c.fill = heading_font, heading_fill
+            if isinstance(v, str):
+                c.data_type = 's'
+            if formats and column in formats and numeric(v):
+                c.number_format = formats[column]
+            result.append(c)
+        return result
 
-    def sheet(name, headers):
-        """New worksheet with the requested headers and frozen identifying column.
-
-        Args:
-            name: Name used for lookup, display or storage.
-            headers: Ordered column headings.
-
-        Returns:
-            New worksheet with the requested headers and frozen identifying column.
-        """
+    def sheet(name, headers, second_headers=None, merges=()):
         ws = wb.create_sheet(name)
-        ws.append(headers)
-        ws.freeze_panes = 'B2'
-        next_rows[ws] = 2
+        widths[ws] = len(headers)
+        ws.freeze_panes = 'B3' if second_headers is not None else 'B2'
+        ws.sheet_view.showGridLines = False
+        ws.row_dimensions[1].height = 60 if second_headers is not None else 48
+        for i, title in enumerate(headers, 1):
+            ws.column_dimensions[get_column_letter(i)].width = min(44, max(15, len(str(title or ''))+2))
+        if name == 'Definitions':
+            ws.column_dimensions['B'].width = 105
+        for bounds in merges:
+            ws.merged_cells.add(bounds)
+        if second_headers is not None:
+            ws.row_dimensions[2].height = 42
+            ws.print_title_rows = '1:2'
+            for column in range(8, 8 + 2 * len(methods)):
+                ws.column_dimensions[get_column_letter(column)].width = 26
+        ws.append(cells(ws, headers, header=True))
+        if second_headers is not None:
+            ws.append(cells(ws, second_headers, header=True))
+        next_rows[ws] = 3 if second_headers is not None else 2
         return ws
 
-    def append(ws, row):
-        # JSON facts can exceed Excel's per-cell limit. Preserve them in ordered
-        # chunks rather than silently truncating scientific values.
-        """Worksheet row number used for the appended output record.
-
-        Args:
-            ws: Worksheet receiving the exported values.
-            row: Source row or output row values.
-
-        Returns:
-            Worksheet row number used for the appended output record.
-        """
+    def append(ws, row, formats=None):
         row_number = next_rows[ws]
+        if row_number > 1048576 or len(row) > 16384:
+            raise ValueError(f'Excel worksheet size limit exceeded: {ws.title}')
         if row_number % 256 == 0:
             check_cancelled()
-        ws.append(row)
+        if ws.title == 'Definitions':
+            ws.row_dimensions[row_number].height = 60
+        ws.append(cells(ws, row, formats))
         next_rows[ws] += 1
-        for column in range(1, len(row) + 1):
-            cell = ws.cell(row_number, column)
-            cell.alignment = Alignment(horizontal='center', vertical='center')
-            if isinstance(cell.value, str):
-                if len(cell.value) > 32767:
-                    raise ValueError('Excel cell limit exceeded; use the chunked source facts sheet')
-                # Preserve identifiers and user labels as text, including strings
-                # beginning with '=' that Excel would otherwise treat as formulas.
-                cell.data_type = 's'
         return row_number
 
     from ..overview.comparisons import comparison_data
@@ -131,74 +141,46 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
                     else 'per-barcode cutoff; see Definitions')
     method_fields = [('Median telomere length after filtration (kb)', 'median_bp', 1000),
                      (f'Short telomeres after filtration (%, {cutoff_title})', 'short_percent', 100)]
-    summary = sheet('Barcode summary', ['Barcode ID', 'Total number of reads',
+    show_mapping = mapping_statistics_available(run)
+    flat_headers = ['Barcode ID', 'Total number of reads',
         'Median total read length (kb)', 'Telomeric reads before filtration',
         'Telomeric reads before filtration (%)', 'Median total read length of telomeric reads before filtration (kb)',
         'Number of telomeric reads after filtration',
         *[f'{title} - {label}' for title, _, _ in method_fields for _, label in methods],
         *(['Telomeric reads containing TVRs after filtration (%)'] if tvr_requested is not False else []),
         *(['Telomeric reads containing TSQ after filtration (%)'] if tsq_requested is True else []),
-        'Number of chromosome ends'])
-    # A shared title spans the enabled methods, with concise subheaders below.
-    flat_headers = [cell.value for cell in summary[1]]
-    summary.append([None] * len(flat_headers))
-    for column, title in enumerate(flat_headers, 1):
-        summary.cell(1, column).value = title
+        *(['Number of chromosome ends'] if show_mapping else [])]
+    top_headers = list(flat_headers)
+    sub_headers = [None] * len(flat_headers)
+    merges = []
+    for column in range(1, len(flat_headers)+1):
         if column <= 7 or column > 7 + 2 * len(methods):
-            summary.merge_cells(start_row=1, end_row=2, start_column=column, end_column=column)
+            letter = get_column_letter(column)
+            merges.append(f'{letter}1:{letter}2')
     for group_index, (title, _, _) in enumerate(method_fields):
         first = 8 + group_index * len(methods)
         for method_index, (_, label) in enumerate(methods):
-            summary.cell(1, first + method_index).value = title if method_index == 0 else None
-            summary.cell(2, first + method_index).value = label
+            top_headers[first + method_index - 1] = title if method_index == 0 else None
+            sub_headers[first + method_index - 1] = label
         if len(methods) > 1:
-            summary.merge_cells(start_row=1, end_row=1, start_column=first, end_column=first + len(methods) - 1)
-    summary.freeze_panes = 'B3'
-    summary.print_title_rows = '1:2'
-    next_rows[summary] = 3
-    facts = sheet('Source facts', ['Barcode ID', 'Read ID', 'Field', 'Availability', 'Unit',
-        'Population', 'Reason', 'Value part', 'Value', 'Evidence'])
+            merges.append(f'{get_column_letter(first)}1:{get_column_letter(first+len(methods)-1)}1')
+    summary = sheet('Barcode summary', top_headers, sub_headers, merges)
+    summary_rows = []
     km_keys = ['km_status', 'km_median_bp', 'km_ci_lower_bp', 'km_ci_upper_bp',
         'km_whole_relative_ci_width_pct', 'km_input_read_count', 'km_complete_read_count',
         'km_censored_read_count', 'km_censoring_rate_pct', 'km_reporting_reason']
     km = sheet('Kaplan-Meier', ['Barcode ID', *km_keys]) if include_km else None
+    summary_formats = {3:'0.000', 6:'0.000', 5:'0.00%'}
+    for index, (_, key, _) in enumerate(method_fields):
+        for method_index in range(len(methods)):
+            summary_formats[8 + index * len(methods) + method_index] = '0.000' if key == 'median_bp' else '0.00%'
+    for extra_index in range(int(tvr_requested is not False) + int(tsq_requested is True)):
+        summary_formats[8 + len(method_fields) * len(methods) + extra_index] = '0.00%'
 
-    def fact_rows(barcode, read_id, key, fact):
-        """Fact rows.
-
-        Args:
-            barcode: Imported Barcode record containing reads, metrics and evidence.
-            read_id: Read identifier used for joins or navigation.
-            key: Lookup key or field name.
-            fact: Value together with its availability and provenance.
-
-        Returns:
-            None.
-        """
-        from ..shared.organism import is_km_field, without_km
-        if not include_km and is_km_field(key):
-            return
-        raw = value(fact)
-        if not include_km:
-            raw = without_km(raw)
-        if isinstance(raw, (dict, list, tuple)):
-            raw = json.dumps(raw, default=lambda x: asdict(x) if is_dataclass(x) else str(x), ensure_ascii=True)
-        chunks = [raw[i:i+30000] for i in range(0, len(raw), 30000)] if isinstance(raw, str) and len(raw)>30000 else [raw]
-        evidence = json.dumps([asdict(e) for e in fact.evidence], separators=(',', ':'))
-        # Evidence lists can also be large; the dedicated Sources sheet retains
-        # full provenance, and each evidence chunk receives its own fact row.
-        evidence_chunks = [evidence[i:i+30000] for i in range(0, len(evidence), 30000)] or ['']
-        for i in range(max(len(chunks), len(evidence_chunks))):
-            append(facts, [barcode, read_id, key, str(getattr(fact.status, 'value', fact.status)),
-                fact.unit, fact.population, fact.reason, i+1,
-                chunks[i] if i<len(chunks) else '', evidence_chunks[i] if i<len(evidence_chunks) else ''])
-
-    for key, fact in {'organism': run.organism, 'settings': run.settings, **run.stages, **run.metrics}.items():
-        fact_rows('', '', key, fact)
     for barcode_index, barcode in enumerate(run.barcodes):
         check_cancelled()
         progress(f'Stage progress: excel-tables {barcode_index}/{len(run.barcodes)} ({barcode.label})')
-        filtered = read_rows(barcode)
+        filtered, extra_rows = read_populations(barcode)
         cutoff = short_cutoff_bp(run.settings, barcode)
         source_count = value(barcode.metrics.get('amount_of_telomeres'))
         cutoffs.add(cutoff)
@@ -208,22 +190,16 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
         measurements = {method: method_statistics(barcode, run.settings, method, 'after') for method, _ in methods}
         def scaled(v, scale=1):
             return v / scale if numeric(v) else v if v == 'Not requested' else MISSING
-        row_number = append(summary, [barcode.label, value(barcode.metrics.get('total_reads')),
+        summary_row = [barcode.label, value(barcode.metrics.get('total_reads')),
             scaled(table_stats['total_read_length_median_bp'], 1000), scaled(table_stats['detected_reads']),
             scaled(table_stats['detected_percent'], 100), scaled(table_stats['detected_read_length_median_bp'], 1000),
             source_count,
             *[scaled(measurements[method][key], scale) for _, key, scale in method_fields for method, _ in methods],
             *([scaled(table_stats['tvr_read_percent_after'], 100)] if tvr_requested is not False else []),
             *([scaled(table_stats['tsq_read_percent_after'], 100)] if tsq_requested is True else []),
-            stats['chromosomes'] if stats['chromosomes'] is not None else MISSING])
-        for col in (3, 6):
-            summary.cell(row_number, col).number_format = '0.000'
-        summary.cell(row_number, 5).number_format = '0.00%'
-        for index, (_, key, _) in enumerate(method_fields):
-            for method_index in range(len(methods)):
-                summary.cell(row_number, 8 + index * len(methods) + method_index).number_format = '0.000' if key == 'median_bp' else '0.00%'
-        for extra_index in range(int(tvr_requested is not False) + int(tsq_requested is True)):
-            summary.cell(row_number, 8 + len(method_fields) * len(methods) + extra_index).number_format = '0.00%'
+            *([stats['chromosomes'] if stats['chromosomes'] is not None else MISSING] if show_mapping else [])]
+        summary_rows.append(summary_row)
+        append(summary, summary_row, summary_formats)
         def kb(v):
             """Length converted from base pairs to kilobases, or the missing-value marker.
 
@@ -264,43 +240,30 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
             columns += [('TVR content (%)', lambda r:pct(r['tvr']), '0.00%'),
                         ('Canonical content (%)', lambda r:pct(r['canonical']), '0.00%'),
                         ('TVR patterns', lambda r:', '.join(r['tvr_patterns']) if r.get('tvr_patterns') is not None else MISSING, None)]
-        columns += [('Chromosome', lambda r:', '.join(r['chromosomes']) or MISSING, None)]
+        if show_mapping:
+            columns += [('Chromosome', lambda r:', '.join(r['chromosomes']) or MISSING, None)]
         retained_ids = {record['read_id'] for record in barcode.metrics['filtered_length_records'].value} if filtered is not None else set()
-        before_filter = list(filtered or []) + read_rows(barcode, include_unfiltered=True, exclude_ids=retained_ids)
+        def read_order(record):
+            match = re.fullmatch(r'(?:Read\s+)?(\d+)', str(record.get('label', '')))
+            return int(match.group(1)) if match else math.inf
+        before_filter = sorted(list(filtered or []) + extra_rows, key=read_order)
         for record in before_filter:
             record['filtration_status'] = ('Passed' if record['id'] in retained_ids else 'Filtered out') if filtered is not None else 'Unavailable'
         for name, records in [(barcode.label, before_filter)]:
             barcode_sheet = sheet(name,[c[0] for c in columns])
             for record in records or []:
                 values = [column[1](record) for column in columns]
-                row_number = append(barcode_sheet, [v if v is not None else MISSING for v in values])
-                for i,c in enumerate(columns,1):
-                    if c[2] and numeric(barcode_sheet.cell(row_number,i).value):
-                        barcode_sheet.cell(row_number,i).number_format=c[2]
+                append(barcode_sheet, [v if v is not None else MISSING for v in values],
+                       {i:c[2] for i,c in enumerate(columns,1) if c[2]})
         if km is not None:
             reportable = value(barcode.metrics.get('km_status')) == 'reportable'
             append(km, [barcode.label, *[value(barcode.metrics.get(k)) if reportable or k not in
                 {'km_median_bp', 'km_ci_lower_bp', 'km_ci_upper_bp'} else MISSING for k in km_keys]])
-        for key, fact in barcode.metrics.items():
-            fact_rows(barcode.label, '', key, fact)
-        for read in barcode.reads:
-            for key, fact in read.metrics.items():
-                fact_rows(barcode.label, read.original_id, key, fact)
-            fact_rows(barcode.label, read.original_id, 'filtering', read.filtering)
-            fact_rows(barcode.label, read.original_id, 'alignments', read.alignments)
-            for method, calls in read.calls.items():
-                for key, fact in calls.items():
-                    fact_rows(barcode.label, read.original_id, method+'.'+key, fact)
     if run.barcodes:
         progress(f'Stage progress: excel-tables {len(run.barcodes)}/{len(run.barcodes)} (complete)')
     progress('Excel: formatting tables')
-    sources = sheet('Sources', ['Source ID', 'Path', 'SHA256', 'Format', 'Sheet'])
-    for source in run.sources:
-        row = [source.id, source.path, source.sha256, source.format, source.sheet]
-        if include_km or not km_reference(row):
-            append(sources, row)
     definitions = sheet('Definitions', ['Field', 'Definition'])
-    cutoff_note = ('Telomere length < '+str(next(iter(cutoffs)))+' bp. ') if len(cutoffs)==1 and None not in cutoffs else 'Per-barcode cutoffs are retained in Source facts. '
+    cutoff_note = ('Telomere length < '+str(next(iter(cutoffs)))+' bp. ') if len(cutoffs)==1 and None not in cutoffs else 'Per-barcode cutoffs are listed below. '
     for row in [
         ['TSQ and TVR separation', 'TSQ and ordinary TVRs have independent canonical-inclusive telomere calls. Base percentages share the combined telomere interval. TSQ-covered bases are excluded from ordinary TVR base coverage; overlapping variants are not counted twice. Legacy combined lengths cannot be split without a new NanoTel analysis.'],
         ['Measurement methods', 'Canonical: without mismatch or TVR. Mismatch: recorded canonical mismatch-inclusive call without TVR. TVR: recorded TVR-inclusive call using the run matching settings. Methods share the saved filtered membership; no new filtering or detection is run.'],
@@ -314,43 +277,17 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
         *[[f'Short cutoff - {barcode.label}', str(short_cutoff_bp(run.settings, barcode)) + ' bp'] for barcode in run.barcodes if len(cutoffs) != 1],
         ['KM', 'Source-assessed pre-edge KM population; distinct from final-filtered reads. No refitting or pooling of KM medians. Estimates withheld by the source remain unavailable. KM sheet is shown only when KM was explicitly enabled in the recorded settings.'],
         ['Missing values', 'Unavailable is missing/invalid/incomplete information. Not applicable is an undefined statistic for an empty population. Zero remains numeric.'],
-        ['Source facts', 'Imported run/barcode/read metrics, calls, filtering and alignments with availability, populations and provenance. Long JSON values and evidence are split into numbered chunks.'],
+        ['Source data', 'Reanalysis uses the complete results folder, including supporting_data/source_data.zip and saved alignments. This Excel is a presentation report, not a standalone reanalysis archive.'],
         ['Scope', 'Automatic snapshot of all imported barcodes. Browser-only renaming/exclusion is not applied to this file. Plot images and density/motif track arrays remain in the dashboard and original scientific exports.'],
     ]:
         if include_km or not km_description(row):
             append(definitions, row)
     for ws in wb:
-        if ws.max_row > 1048576 or ws.max_column > 16384:
-            raise ValueError(f'Excel worksheet size limit exceeded: {ws.title}')
-        ws.auto_filter.ref = f'A2:{get_column_letter(ws.max_column)}{ws.max_row}' if ws is summary else ws.dimensions
-        ws.sheet_view.showGridLines = False
-        ws.row_dimensions[1].height = 60 if ws is summary else 48
-        if ws is summary:
-            ws.row_dimensions[2].height = 42
-        for header_row in ws.iter_rows(min_row=1, max_row=2 if ws is summary else 1):
-            for c in header_row:
-                c.font = Font(bold=True, color='FFFFFFFF')
-                c.fill = PatternFill('solid', fgColor='FF18324D')
-                c.alignment = Alignment(wrap_text=True, vertical='center', horizontal='center')
-        for i in range(1, ws.max_column+1):
-            ws.column_dimensions[get_column_letter(i)].width = min(44, max(15, len(str(flat_headers[i-1] if ws is summary else ws.cell(1,i).value or ''))+2))
-        if ws is summary:
-            for column in range(8, 8 + 2 * len(methods)):
-                ws.column_dimensions[get_column_letter(column)].width = 26
-        if ws is definitions:
-            ws.column_dimensions['B'].width = 105
-            for row in ws.iter_rows(min_row=2):
-                ws.row_dimensions[row[0].row].height = 60
-                row[1].alignment = Alignment(wrap_text=True, vertical='center', horizontal='center')
-    wb.move_sheet(summary, offset=-wb.index(summary))
+        last = next_rows[ws]-1
+        ws.auto_filter.ref = f'A{2 if ws is summary else 1}:{get_column_letter(widths[ws])}{last}'
     wb.active = 0
-    if results_root is not None:
-        progress('Excel: retaining source data for future reanalysis')
-        from ..storage.analysis_metadata import retain_analysis_sheet
-        retain_analysis_sheet(wb, results_root, include_km=include_km, check_cancelled=check_cancelled)
-        from ..storage.source_tables import retain_source_tables
-        retain_source_tables(wb, results_root, run, check_cancelled=check_cancelled)
-    facts.sheet_state = 'hidden'
+    wb._barcode_summary = dict(headers=top_headers, subheaders=sub_headers,
+                               merges=merges, formats=summary_formats, rows=summary_rows)
     return wb
 
 
@@ -369,17 +306,23 @@ def write_dashboard_workbook(run, destination, results_root=None, comparisons=No
     destination = Path(destination)
     progress = progress or (lambda message: None)
     check_cancelled = check_cancelled or (lambda: None)
-    wb = build_dashboard_workbook(run, results_root, comparisons=comparisons, progress=progress, check_cancelled=check_cancelled)
+    wb = Workbook(write_only=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix('.tmp.xlsx')
     try:
+        build_dashboard_workbook(run, results_root, workbook=wb, comparisons=comparisons, progress=progress, check_cancelled=check_cancelled)
         progress('Excel: saving workbook to disk')
         from .workbook_io import save_cancellable
         with temporary.open('w+b') as stream:
             save_cancellable(wb, stream, check_cancelled)
         check_cancelled()
+        progress('PDF: saving barcode summary')
+        from .barcode_summary_pdf import write_barcode_summary_pdf
+        write_barcode_summary_pdf(run.label, wb._barcode_summary,
+                                 destination.with_name('barcode_summary.pdf'), check_cancelled)
         os.replace(temporary, destination)
     finally:
-        wb.close()
+        from .workbook_io import close_streaming_workbook
+        close_streaming_workbook(wb)
         temporary.unlink(missing_ok=True)
     return destination

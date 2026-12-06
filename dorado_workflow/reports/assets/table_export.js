@@ -62,7 +62,15 @@
   // Inputs: input (worksheet descriptor or descriptor list)
   // Outputs: Uint8Array containing a standalone XLSX workbook.
   const workbook=input=>{
-    const sheets=Array.isArray(input)?input:[input];
+    const readNumber=value=>{
+      const match=/^(?:Read\s+)?(\d+)$/.exec(String(value??''));
+      return match?Number(match[1]):Infinity;
+    };
+    // Sort exported read sheets numerically without changing the live table.
+    const sheets=(Array.isArray(input)?input:[input]).map(data=>{
+      const index=data.headers.indexOf('Read number');
+      return index<0?data:{...data,rows:data.rows.slice().sort((a,b)=>readNumber(a[index])-readNumber(b[index]))};
+    });
     if(!sheets.length)throw Error('There are no worksheets to export.');
     const declaration='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
     const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main';

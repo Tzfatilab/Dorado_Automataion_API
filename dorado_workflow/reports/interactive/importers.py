@@ -47,6 +47,7 @@ class ResultImporter:
         self._archives = {}
         self._archive_stack = ExitStack()
         self._source_digests = {}
+        self._track_store = None
         self.warnings = []
         self.metadata = {}
         self.saved_statistics = {}
@@ -144,8 +145,23 @@ class ResultImporter:
         """
         if not hasattr(self, "_file_index"):
             from dorado_workflow.utils.source_discovery import source_files
-            self._file_index = sorted(p for p in source_files(self.root)
-                if "report" not in p.relative_to(self.root).parts and p.is_file())
+            self._file_index = sorted((p for p in source_files(self.root)
+                if "report" not in p.relative_to(self.root).parts and p.is_file()), key=str)
+            # Native ZIP members are read lazily. In particular Summary must
+            # not extract gigabytes of density/motif files merely to find tables.
+            from ..storage.saved_sources import ArchivedDetail
+            from ..storage.archive import member_path
+            native = {(p.parent, p.name) for p in self._file_index}
+            for archive in source_files(self.root, 'report_details.zip'):
+                with zipfile.ZipFile(archive) as book:
+                    names = book.namelist()
+                    if len(names) != len(set(names)):
+                        raise ValueError('Duplicate native detail archive members')
+                    for info in book.infolist():
+                        member_path(archive.parent / 'report_details', info.filename)
+                        item = ArchivedDetail(archive, info.filename)
+                        if not info.is_dir() and (item.parent, item.name) not in native:
+                            self._file_index.append(item)
             from ..storage.saved_sources import referenced_details
             local_details = {(p.parent.parent.name, p.name) for p in self._file_index
                              if p.parent.name == "report_details"}
@@ -158,6 +174,9 @@ class ResultImporter:
         """Close cached read-only archives after import, including failure paths."""
         self._archive_stack.close()
         self._archives.clear()
+        if self._track_store is not None:
+            self._track_store.close()
+            self._track_store = None
 
     @contextmanager
     def _open_binary(self, path):
@@ -267,6 +286,10 @@ class ResultImporter:
                 headers = list(next(iterator, ()))
                 if not headers or any(not isinstance(h, str) for h in headers) or len(headers) != len(set(headers)):
                     raise ValueError(f"Invalid workbook columns: {sheet.title}")
+                # New workbooks contain presentation tables only. They are not
+                # raw NanoTel inputs even if their sheet is named barcodeXX.
+                if re.fullmatch(r'barcode[0-9]+', name) and 'sequence_ID' not in headers:
+                    continue
                 rows = [(dict(zip(headers, values)), Evidence(source.id, number))
                         for number, values in enumerate(iterator, 2) if any(v is not None for v in values)]
                 tables[name] = (headers, rows, source)
@@ -299,6 +322,9 @@ class ResultImporter:
         Returns:
             None.
         """
+        if (self.metadata.get('stages', {}).get('summary_only') is True
+                and barcode.reads and all(r.metrics.get('_repeat_summary_export') is not None for r in barcode.reads)):
+            return
         # Join preserved search hits to one unambiguous full read ID within a barcode.
         # Completion markers distinguish a valid zero-match search from absent data.
         # Invalid or incomplete exports invalidate the track rather than showing partial hits.
@@ -321,6 +347,9 @@ class ResultImporter:
             recovery = Evidence(self.source(recovery_path, "json").id) if recovery_path.is_file() else None
             for row, ev in rows:
                 targets = index.find(row.get("read_id"), row.get("Serial"))
+                if (self.metadata.get('stages', {}).get('summary_only') is True and len(targets) == 1
+                        and targets[0].metrics.get('_repeat_summary_export') is not None):
+                    continue
                 if len(targets) != 1:
                     barcode.warnings.append(f"{path.name}: unmatched or ambiguous motif read ID")
                     continue
@@ -376,6 +405,8 @@ class ResultImporter:
         Returns:
             None.
         """
+        if self.metadata.get('stages', {}).get('summary_only') is True:
+            return
         # Import existing window densities without recomputing them from sequence.
         # Each method retains its own samples; invalid coordinates, fractions or duplicate
         # window starts invalidate the entire affected read track.
@@ -467,13 +498,12 @@ class ResultImporter:
         # setdefault below keeps any already-loaded CSV authoritative.
         # The completed unified workbook supersedes an earlier Summary/staging
         # workbook, including source tables retained during final cleanup.
-        workbooks = self.files("nanotel_results.xlsx")
-        if not workbooks:
-            workbooks = self.files('nanotel_summary.xlsx')
-        if len(workbooks) > 1:
-            raise ValueError("Ambiguous NanoTel workbooks; select one results directory")
+        workbooks = self.files('nanotel_results.xlsx') + self.files('nanotel_summary.xlsx')
         if workbooks:
-            tables = self.workbook_tables(workbooks[0])
+            tables = {}
+            for workbook_path in workbooks:
+                for name, table in self.workbook_tables(workbook_path).items():
+                    tables.setdefault(name, table)
             self.saved_statistics = tables
             metadata_table = tables.get('Run metadata')
             if metadata_table:
@@ -625,6 +655,11 @@ class ResultImporter:
                 b.metrics['filtered_length_records'] = Fact(
                     A.AVAILABLE, [], unit='bp', population='post_filtered_telomeres',
                     origin='presentation_aggregate', evidence=empty_count.evidence.copy())
+            if self.metadata.get('stages', {}).get('summary_only') is not True:
+                if self._track_store is None:
+                    from ..storage.track_store import TrackStore
+                    self._track_store = TrackStore()
+                self._track_store.spill(b)
             barcodes.append(b)
 
         if barcode_labels:
@@ -688,6 +723,8 @@ class ResultImporter:
         run.metrics["detected_chromosomes"] = detected_chromosomes(run)
         # contributed its sources, before handing the model to the renderer.
         validate(run)
+        run._track_store = self._track_store
+        self._track_store = None  # The returned model owns its temporary tracks.
         return run
 
     def filter_reasons(self, barcode):
@@ -851,6 +888,8 @@ class ResultImporter:
         metrics["read_number"] = serial
         if row.get("repeat_summary") not in (None, "", "NA", "Unavailable"):
             metrics["_repeat_summary_export"] = Fact(A.AVAILABLE, row["repeat_summary"], evidence=[ev])
+        if row.get("mismatch_summary") not in (None, "", "NA", "Unavailable"):
+            metrics["_mismatch_summary_export"] = Fact(A.AVAILABLE, row["mismatch_summary"], evidence=[ev])
         if row.get("repeat_coverage") not in (None, "", "NA", "Unavailable"):
             metrics["_repeat_coverage_export"] = Fact(A.AVAILABLE, row["repeat_coverage"], evidence=[ev])
         if row.get("tsq_tandem_counts") not in (None, "", "NA", "Unavailable"):
@@ -1086,10 +1125,8 @@ def import_results(root, metadata_path=None, progress=None) -> Run:
     """
     # Public read-only entry point: create fresh importer state for each run so
     # source registries and warnings cannot leak between report builds.
-    from dorado_workflow.reports.storage.archive import available_details
-    with available_details(root):
-        importer = ResultImporter(root, metadata_path, progress=progress)
-        try:
-            return importer.run()
-        finally:
-            importer.close()
+    importer = ResultImporter(root, metadata_path, progress=progress)
+    try:
+        return importer.run()
+    finally:
+        importer.close()

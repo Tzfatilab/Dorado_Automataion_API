@@ -302,7 +302,7 @@
     }
     toolbar.appendChild(status);
     const section=graph.closest('section');
-    const heading=section?.querySelector('h2');
+    const heading=section?.querySelector(section.classList.contains('read-density-panel')?'h3':'h2');
     if(heading&&section.querySelectorAll('.js-plotly-plot,svg.km-interval').length===1){
       let row=heading.closest('.histogram-heading,.report-section-heading');
       if(!row){row=document.createElement('div');row.className='report-section-heading';heading.before(row);row.appendChild(heading);}

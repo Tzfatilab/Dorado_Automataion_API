@@ -208,7 +208,19 @@ def saved_filter_reasons(folder):
     return reasons
 
 
-def reads_section(barcode, results_root=None, show_completeness=True, summary_only=False):
+def read_populations(barcode):
+    """Prepare lightweight read-table rows once for HTML and Excel."""
+    cached = getattr(barcode, '_report_rows', None)
+    if cached is None:
+        rows = read_rows(barcode)
+        ids = {record['read_id'] for record in barcode.metrics['filtered_length_records'].value} if rows is not None else set()
+        extras = read_rows(barcode, include_unfiltered=True, exclude_ids=ids)
+        cached = (rows, extras)
+        barcode._report_rows = cached
+    return cached
+
+
+def reads_section(barcode, results_root=None, show_completeness=True, summary_only=False, track_sink=None):
     """Embed JSON safely; the browser inserts all source text with textContent.
 
     Args:
@@ -235,16 +247,8 @@ def reads_section(barcode, results_root=None, show_completeness=True, summary_on
                     # no empty local barcode directory is needed to read sequences.
                     folder = base / barcode.label
                     break
-    rows = read_rows(barcode, plot_folder=folder, include_tracks=not summary_only)
-    # Serial numbers belong to the source read, including reads excluded from
-    # the table's population. Never substitute plot rank for the original number.
-    table_ids = {record['read_id'] for record in barcode.metrics['filtered_length_records'].value} if rows is not None else set()
-    extra_rows = read_rows(barcode, include_unfiltered=True, exclude_ids=table_ids)
-    # Add heavy image/track payloads only once per source read.
+    rows, extra_rows = read_populations(barcode)
     by_id = {read.id: read for read in barcode.reads}
-    for row in extra_rows:
-        if not summary_only:
-            row['track_data'] = read_track_data(by_id.get(row['id']), folder)
     # Keep images/coordinates out of the searchable table payload. Only the
     # selected read's track JSON is parsed, rather than every image at startup.
     completeness = saved_completeness(folder) if show_completeness else {}
@@ -255,8 +259,10 @@ def reads_section(barcode, results_root=None, show_completeness=True, summary_on
             row['completeness'] = completeness.get(row['header'])
         row['nanotel_filter_reason_detail'] = filter_reasons.get(row['header'])
         row['nanotel_filter_reason'] = short_filter_reason(row['nanotel_filter_reason_detail'])
-        data = row.pop('track_data', None)
-        if data is not None:
+        data = read_track_data(by_id.get(row['id']), folder) if not summary_only else None
+        if data is not None and track_sink is not None:
+            track_scripts.append(track_sink(row['id'], data))
+        elif data is not None:
             encoded = json.dumps(data, ensure_ascii=True, separators=(',', ':')).replace('<', '\\u003c')
             track_scripts.append('<script type="application/json" id="read-tracks-' +
                 escape(row['id'], quote=True) + '">' + encoded + '</script>')

@@ -772,16 +772,23 @@ report_tsq_tandems <- function(boundary, hits) {
 }
 
 # Summary-mode motif aggregates: no per-hit coordinates or sequences are saved.
-report_repeat_summary <- function(boundary, hits) {
+report_repeat_summary <- function(boundary, hits, method = "tvr_inclusive") {
   if (length(boundary) != 1L || width(boundary) <= 0L) return(NULL)
   lo <- as.integer(start(boundary)); hi <- as.integer(end(boundary))
   hits <- hits[hits$end >= lo & hits$start <= hi, , drop=FALSE]
+  if (method == "mismatch") hits <- hits[hits$role == "canonical", , drop=FALSE]
   observed <- as.character(hits$matched_sequence)
   motif <- as.character(hits$motif)
+  if (method == "mismatch" && any(is.na(observed) | !nzchar(observed))) return(NULL)
   labels <- ifelse(is.na(observed) | !nzchar(observed), paste0(motif, " (searched motif; sequence unavailable)"),
     ifelse(nchar(observed) != nchar(motif), paste0(observed, " (partial match to ", motif, ")"),
       ifelse(observed != motif, "Mismatch", paste0(motif, ifelse(hits$role == "canonical", " (canonical)", "")))))
-  labels[hits$role == "tvr" & motif == global_tsq_pattern] <- "TSQ"
+  if (method == "mismatch") {
+    full <- nchar(observed) == nchar(motif)
+    labels <- ifelse(full & observed != motif, "Mismatch", "Canonical")
+  } else {
+    labels[hits$role == "tvr" & motif == global_tsq_pattern] <- "TSQ"
+  }
   bases <- list()
   if (nrow(hits)) {
     ranges <- IRanges::IRanges(start=pmax(lo, hits$start), end=pmin(hi, hits$end))
@@ -789,7 +796,8 @@ report_repeat_summary <- function(boundary, hits) {
     reverse_map <- S4Vectors::mcols(pieces)$revmap
     for (i in seq_along(pieces)) {
       active <- unique(labels[as.integer(reverse_map[[i]])])
-      label <- if (length(active) == 1L) active else "Overlapping motifs"
+      label <- if (method == "mismatch" && "Canonical" %in% active) "Canonical" else
+        if (length(active) == 1L) active else "Overlapping motifs"
       bases[[label]] <- (if (is.null(bases[[label]])) 0L else bases[[label]]) + as.integer(width(pieces)[i])
     }
   }
@@ -799,9 +807,15 @@ report_repeat_summary <- function(boundary, hits) {
   }
   covered <- sum(unlist(bases))
   bases[["Unassigned bases"]] <- as.integer(width(boundary)) - covered
-  list(schema_version=1L, method="tvr_inclusive", start=lo, end=hi,
-       base_counts=bases, match_counts=count_labels(labels),
-       tvr_motifs=count_labels(motif[hits$role == "tvr"]))
+  result <- list(schema_version=1L, method=method, start=lo, end=hi,
+                 base_counts=bases, match_counts=count_labels(labels))
+  if (method == "mismatch") {
+    # Distinct mismatch sequences are counted once per read, matching Full mode.
+    result$mismatch_motifs <- count_labels(unique(observed[full & observed != motif]))
+  } else {
+    result$tvr_motifs <- count_labels(motif[hits$role == "tvr"])
+  }
+  result
 }
 
 # Each parallel search group owns two buffered connections in the local temp
@@ -823,6 +837,13 @@ open_report_batch <- function(folder) {
 # Inputs: rows (Records included in this operation); serial (Original NanoTel read number)
 # Outputs: Detail rows using compact per-read identity fields.
 compact_report_rows <- function(rows, serial) {
+  # Short reads can have motif hits and valid calls but no density windows.
+  # Keep the empty table schema without assigning scalars into zero rows.
+  if (nrow(rows) == 0L) {
+    rows$read_id <- character()
+    rows$schema_version <- integer()
+    return(rows)
+  }
   rows$read_id <- as.character(serial)
   rows$schema_version <- 2L
   fields <- setdiff(names(rows), "method")
@@ -897,9 +918,12 @@ export_report_density <- function(read_id, serial, analyses, output_dir, tvr_bou
     analysis <- analyses[[method]]
     if (is.null(analysis)) next
     windows <- analysis[[1]]
-    densities[[method]] <- data.frame(read_id=read_id, method=method,
+    # No windows means no density observations, not a failed read analysis.
+    # Still export its motif/search-completion records and coverage below.
+    window_count <- nrow(windows)
+    densities[[method]] <- data.frame(read_id=rep(read_id, window_count), method=rep(method, window_count),
       start=windows$start_index, end=windows$end_index, density=windows$density,
-      convention="one_based_inclusive", space="nanotel_analyzed_read")
+      convention=rep("one_based_inclusive", window_count), space=rep("nanotel_analyzed_read", window_count))
     # Combined motif hits already retain the searched category. Independent
     # calls need their own densities/boundaries, not duplicate motif files.
     if (method %in% c("tvr_only", "tsq_inclusive")) next
@@ -1754,6 +1778,7 @@ empty_telomere_summary <- function(tvr_patterns = NULL, summary_only = FALSE) {
   if (summary_only) {
     df$repeat_coverage <- character()
     df$repeat_summary <- character()
+    df$mismatch_summary <- character()
   }
 
   df
@@ -1959,6 +1984,12 @@ analyze_read <- function(current_seq, current_serial, pattern_list, min_density,
     tandems <- report_tsq_tandems(tsq_call$boundary, tsq_call$analysis[[2]]$motif_matches)
     if (!is.null(tandems)) df$tsq_tandem_counts <- as.character(jsonlite::toJSON(
       tandems, auto_unbox=TRUE, digits=NA))
+  }
+  if (summary_only && global_max_mismatch > 0 && !is.na(telo_start2) && telo_start2 > 0) {
+    summary <- report_repeat_summary(telo_position2, analyze_list2[[2]]$motif_matches,
+                                     method="mismatch")
+    if (!is.null(summary)) df$mismatch_summary <- as.character(jsonlite::toJSON(
+      summary, auto_unbox=TRUE, digits=NA))
   }
   if (summary_only && !is.null(tvr_patterns) && !is.na(telo_start3) && telo_start3 > 0) {
     coverage <- report_repeat_coverage(current_fastq_name, telo_position3,

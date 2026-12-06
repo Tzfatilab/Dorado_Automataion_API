@@ -91,7 +91,7 @@
           ['TVR content (%)',r=>pct(r.tvr),'percent'],
           ['Canonical content (%)',r=>pct(r.canonical),'percent'],
           ['TVR patterns',r=>Array.isArray(r.tvr_patterns)?r.tvr_patterns.join(', '):unavailable]]:[]),
-        ['Chromosome',r=>r.chromosomes?.length?r.chromosomes.join(', '):unavailable]];
+        ...(records.some(r=>r.chromosomes?.length)?[['Chromosome',r=>r.chromosomes?.length?r.chromosomes.join(', '):unavailable]]:[])];
       return {name:identity(page).id,headers:columns.map(c=>c[0]),formats:columns.map(c=>c[2]),freezeColumns:1,rows:records.map(r=>columns.map(c=>c[1](r)))};
     };
     // Function: sheets.
@@ -123,11 +123,12 @@
         'telomere length < '+[...cutoffs][0]+' bp':'per-barcode cutoff; see Definitions';
       const methodFields=[['Median telomere length after filtration (kb)','median_bp',1000],
         ['Short telomeres after filtration (%, '+cutoffTitle+')','short_percent',100]];
+      const includeMapping=selected.some(page=>page.querySelector('.stats>.stat.stat-5'));
       const headers=['Barcode ID','Sample name','Total number of reads','Median total read length (kb)',
         'Telomeric reads before filtration','Telomeric reads before filtration (%)',
         'Median total read length of telomeric reads before filtration (kb)','Number of telomeric reads after filtration',
         ...methodFields.flatMap(([title])=>methods.map(([,label])=>title+' - '+label)),
-        ...(includeTVR?['Telomeric reads containing TVRs after filtration (%)']:[]),...(includeTSQ?['Telomeric reads containing TSQ after filtration (%)']:[]),'Number of chromosome ends'];
+        ...(includeTVR?['Telomeric reads containing TVRs after filtration (%)']:[]),...(includeTSQ?['Telomeric reads containing TSQ after filtration (%)']:[]),...(includeMapping?['Number of chromosome ends']:[])];
       const topHeaders=[...headers],subHeaders=headers.map(()=>null),merges=[];
       const groupedEnd=8+2*methods.length;
       for(let c=0;c<headers.length;c++)if(c<8||c>=groupedEnd)merges.push([c,0,c,1]);
@@ -139,7 +140,7 @@
       const widths=headers.map((title,i)=>i>=8&&i<groupedEnd?26:Math.min(44,Math.max(15,title.length+2)));
       const formats=[null,null,null,'decimal',null,'percent','decimal',null,
         ...methodFields.flatMap(([,key])=>methods.map(()=>key==='median_bp'?'decimal':'percent')),
-        ...(includeTVR?['percent']:[]),...(includeTSQ?['percent']:[]),null];
+        ...(includeTVR?['percent']:[]),...(includeTSQ?['percent']:[]),...(includeMapping?[null]:[])];
       const rows=selected.map(page=>{
         const fact=source.find(row=>row.id===page.id)||{},stats=fact.table_statistics||{};
         const scaled=(v,scale=1)=>valid(v)?v/scale:v==='Not requested'?v:unavailable;
@@ -150,7 +151,7 @@
           ...methodFields.flatMap(([,key,scale])=>methods.map(([method])=>number(key==='short_percent'&&window.reportShortCutoff?{...fact.measurements?.[method]?.after,short_percent:window.reportShortCutoff.percentage(fact.measurements?.[method]?.after,cutoffFor(page))}:fact.measurements?.[method]?.after,key,scale))),
           ...(includeTVR?[scaled(stats.tvr_read_percent_after,100)]:[]),
           ...(includeTSQ?[scaled(stats.tsq_read_percent_after,100)]:[]),
-          Array.isArray(fact.chromosomes)&&(fact.chromosomes.length||fact.filtered===0)?fact.chromosomes.length:unavailable];
+          ...(includeMapping?[Array.isArray(fact.chromosomes)&&(fact.chromosomes.length||fact.filtered===0)?fact.chromosomes.length:unavailable]:[])];
       });
       const definitions={name:'Definitions',headers:['Field','Definition'],widths:[38,110],rows:[
         ['Export scope',scope==='included'?'Included barcodes only.':'All barcodes, including excluded barcodes.'],

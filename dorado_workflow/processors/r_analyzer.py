@@ -365,7 +365,7 @@ class RAnalyzer(ProcessorBase):
 
 
     def _cleanup_summary_workspace(self) -> None:
-        """Remove the temporary NanoTel tree after its workbook is safely saved.
+        """Archive native numeric sources after the Summary report is safely saved.
 
         Inputs:
             None; uses instance state.
@@ -373,18 +373,14 @@ class RAnalyzer(ProcessorBase):
         Returns:
             None.
         """
-        results_dir = self.context.path_manager.get_results_dir_path().resolve(strict=False)
-        source_dir = self.nanotel_output_dir.resolve(strict=False)
-        if source_dir == results_dir or results_dir not in source_dir.parents:
-            raise ValueError(f"Refusing to remove unexpected NanoTel path: {source_dir}")
-        removed = self.context.path_manager.remove_generated_path(source_dir)
-        if not removed:
-            remaining = sorted(path.name for path in source_dir.iterdir())
-            self.context.logger.warning(
-                "Excel was saved, but the temporary NanoTel folder could not "
-                f"be fully removed. Remaining items: {', '.join(remaining)}"
-            )
-
+        from dorado_workflow.reports.storage.source_archive import pack_sources
+        pack_sources(self.context.path_manager.get_results_dir_path(),
+                     self.context.command_executor.check_cancelled)
+        from dorado_workflow.operators.report_cleanup import cleanup_summary_sequences
+        cleanup_summary_sequences(self.nanotel_output_dir,
+                                  self.context.command_executor.check_cancelled)
+        from dorado_workflow.operators.report_cleanup import cleanup_empty_report_folders
+        cleanup_empty_report_folders(self.nanotel_output_dir)
 
     def _validate_nanotel_summaries(self) -> bool:
         """Validate that NanoTel summary.csv files exist (for filtration).

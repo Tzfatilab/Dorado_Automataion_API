@@ -4,7 +4,7 @@ from html import escape
 from dorado_workflow.reports.shared.colors import motif_color
 
 
-def motif_base_counts(start, end, hits):
+def motif_base_counts(start, end, hits, *, priority_label=None):
     """Partition bases once, matching the read dashboard's interval sweep.
 
     Args:
@@ -26,7 +26,7 @@ def motif_base_counts(start, end, hits):
     previous = start
     # Sweep disjoint spans so overlapping hits do not count the same base twice.
     for position in sorted(events):
-        label = ('Unassigned bases' if not active else
+        label = ('Unassigned bases' if not active else priority_label if priority_label in active else
                  next(iter(active)) if len(active) == 1 else 'Overlapping motifs')
         counts[label] += position - previous
         active.update(events[position])
@@ -54,14 +54,11 @@ def composition_section(row, number=5, title="TVR patterns", requested=None, met
     attribute = ' data-tvr-requested="false"' if requested is False else ''
     attribute += f' data-repeat-method="{method}"'
     heading = f'<section{attribute}><h2><span class="number">{number}</span>{escape(title)}</h2>'
-    if requested is False:
-        return heading + '<p class="note">Not requested: no TVR patterns were selected for this run.</p></section>'
-    if row is None or 'base_counts' not in row:
-        return heading + '<p class="note">Unavailable: complete motif exports are required for all post-filtered reads.</p></section>'
+    if requested is False or row is None or 'base_counts' not in row:
+        return ''
     total = sum(row['base_counts'].values())
     if not total:
-        interval_name = 'mismatch-inclusive' if mismatch_mode else 'variant-inclusive'
-        return heading + f'<p class="note">No positive-length {interval_name} intervals are available.</p></section>'
+        return ''
     import plotly.graph_objects as go
     counts = row['base_counts']
     labels = sorted((label for label, count in counts.items() if count or label == 'Unassigned bases'),
@@ -94,14 +91,15 @@ def composition_section(row, number=5, title="TVR patterns", requested=None, met
         return '&lt;0.1%' if 0 < 100*value/total < .1 else f'{100*value/total:.1f}%'
     legend = ''.join(f'<li><span class="motif-swatch" style="background:{color}"></span><span>{escape(label)}</span><strong>{percent(value)}</strong></li>' for label,color,value in zip(labels,colors,values))
     interval_name = 'mismatch-inclusive' if mismatch_mode else 'variant-inclusive'
-    method_note = (' The Mismatch category combines exported imperfect matches. '
-                   'Partial matches are shown separately and excluded from mismatch-hit counts.' if mismatch_mode else '')
+    method_note = (' Canonical includes boundary-clipped canonical matches and takes priority where matches overlap. '
+                   'Mismatch contains the remaining coverage from imperfect canonical matches.' if mismatch_mode else '')
     return (heading + f'<p class="note">Base composition within {interval_name} telomeres of post-filtered reads</p>'
         '<div class="read-composition-layout"><div><div class="saved-histogram composition-plot" style="height:350px"></div>'
         f'<script type="application/json" class="histogram-figure">{payload}</script></div>'
         f'<ul class="read-composition-legend">{legend}</ul></div>'
         '<p class="note">Slices and legend: percentage of pooled telomere bases, counted once. '
-        'Unmatched bases are unassigned; bases matching different motifs form an overlap slice. '
+        + ('Unmatched bases are unassigned. ' if mismatch_mode else
+           'Unmatched bases are unassigned; bases matching different motifs form an overlap slice. ')
         + ('Center: percentage of reads with exported mismatch hits.' if mismatch_mode else
            'Center: pooled base composition.') + method_note + '</p></section>')
 

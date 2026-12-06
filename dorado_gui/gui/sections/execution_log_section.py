@@ -102,6 +102,10 @@ class ExecutionLogSection:
                 self._recalculate_log = 'post_analysis' in getattr(self, 'selected_workflows', set())
                 self._recalculation_formatter = RecalculationLog()
                 self._barcode_progress_stage = None
+                self._post_analysis_log = False
+            if re.fullmatch(r'Step \d+/\d+: Post-analysis', line.strip()):
+                self._post_analysis_log = True
+                self._recalculation_formatter = RecalculationLog(reanalysis=getattr(self, '_recalculate_log', False))
             if line.strip().startswith(('Reanalyze:', 'Re-filter:', 'Recalculate:')):
                 self._recalculate_log = True
             recalculate = getattr(self, '_recalculate_log', False)
@@ -110,12 +114,15 @@ class ExecutionLogSection:
                 continue  # Update the existing progress bar without adding log rows.
             if re.fullmatch(r'Stage progress: [\w-]+ \d+/\d+ \([^)]+\)', line.strip()):
                 continue
-            if recalculate:
+            if recalculate or getattr(self, '_post_analysis_log', False):
+                post_analysis_complete = bool(re.fullmatch(r'(?:OK\s+)?Post-analysis completed\.', line.strip()))
                 if not hasattr(self, '_recalculation_formatter'):
                     self._recalculation_formatter = RecalculationLog()
                 line = self._recalculation_formatter.format(line)
                 if line is not None:
                     self._render_log_line(line)
+                if post_analysis_complete:
+                    self._post_analysis_log = False
                 continue
             self._append_worker_log_line(line)
 
@@ -198,9 +205,10 @@ class ExecutionLogSection:
             self.progress_stage_label.setText('Dashboard charts')
             self._show_busy_progress('Building charts and HTML...')
             return
-        if line.startswith('Excel:'):
-            self.progress_stage_label.setText('Excel export')
-            self._show_busy_progress(line.removeprefix('Excel:').strip())
+        if line.startswith(('Excel:', 'PDF:')):
+            kind, detail = line.split(':', 1)
+            self.progress_stage_label.setText(kind + ' export')
+            self._show_busy_progress(detail.strip())
             return
 
         if getattr(self, '_recalculate_log', False):

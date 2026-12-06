@@ -36,7 +36,7 @@ ICONS = [
 ]
 
 
-def render_screen(run, results_root=None, summary_only=False, comparisons=None):
+def render_screen(run, results_root=None, summary_only=False, comparisons=None, track_sink=None):
     """Render an imported Run model without writing files or changing its data.
 
     Each summary row uses one barcode's recorded population. Unit conversion
@@ -161,7 +161,7 @@ def render_screen(run, results_root=None, summary_only=False, comparisons=None):
     selection_data = exclusion_data_html(run, comparisons=comparisons)
     # Resolve beside this module, independent of the process working directory.
     barcode_plots = length_plot_sections(run)
-    navigation, barcode_pages = barcode_views(run, ICONS, barcode_plots, results_root=results_root,summary_only=summary_only,comparisons=comparisons)
+    navigation, barcode_pages = barcode_views(run, ICONS, barcode_plots, results_root=results_root,summary_only=summary_only,comparisons=comparisons,track_sink=track_sink)
     css = (Path(__file__).parents[1] / "assets" / "dashboard.css").read_text(encoding="utf-8")
     barcode_summary = barcode_summary_section(run, comparisons)
     body_attributes = ' data-run-label="' + escape(run.label, quote=True) + '"'

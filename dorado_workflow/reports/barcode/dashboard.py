@@ -13,12 +13,12 @@ from dorado_workflow.reports.shared.organism import show_km
 from dorado_workflow.reports.shared.short_telomeres import short_summary_html, short_cutoff_bp
 
 
-def barcode_views(run, icons, histograms=None, results_root=None, summary_only=False, comparisons=None):
-    """Render six cards per barcode from exported facts and existing aggregates.
+def barcode_views(run, icons, histograms=None, results_root=None, summary_only=False, comparisons=None, track_sink=None):
+    """Render available barcode cards from exported facts and existing aggregates.
 
     TVR counts require complete motif coverage of the post-filtered population.
     Chromosome counts use the same unambiguous assignments as the heatmap.
-    Missing coverage remains unavailable, never zero or 100% canonical.
+    Optional repeat/mapping cards without data are omitted, never shown as zero.
 
     Args:
         run: Imported run model containing barcodes, reads and source evidence.
@@ -32,6 +32,8 @@ def barcode_views(run, icons, histograms=None, results_root=None, summary_only=F
         Tuple containing barcode navigation HTML and all barcode-page HTML.
     """
     comparisons = comparison_data(run) if comparisons is None else comparisons
+    from ..shared.barcode_statistics import mapping_statistics_available
+    show_mapping = mapping_statistics_available(run)
     km_enabled = show_km(run)
     mismatch = mismatch_enabled(run.settings)
     mismatch_attribute = 'unknown' if mismatch is None else str(mismatch).lower()
@@ -75,11 +77,13 @@ def barcode_views(run, icons, histograms=None, results_root=None, summary_only=F
             ('Mismatch patterns' if mismatch_panels else 'TVR motifs', tvr_stats['motifs'] if isinstance(tvr_stats['motifs'],int) else None,
              'Distinct mismatch sequences in post-filtered telomeres' if mismatch_panels else 'Noncanonical motifs overlapping TVR-inclusive telomeres',
              '<circle cx="24" cy="10" r="6"/><circle cx="10" cy="36" r="6"/><circle cx="38" cy="36" r="6"/><path d="m21 16-8 14m14-14 8 14M16 36h16"/>'),
-            ('Number of Chromosomes end found', stats['chromosomes'],
+            ('Number of Chromosomes end found', stats['chromosomes'] if show_mapping else None,
              'Unambiguous mapped post-filtered reads', icons[5]),
         ]
         cards = []
         for index, (title, number, note, icon) in enumerate(specs):
+            if index in (3, 4, 5) and number is None:
+                continue
             if index == 2:
                 cards.append(median_summary_html(barcode, run.settings, icon))
                 continue
@@ -95,7 +99,8 @@ def barcode_views(run, icons, histograms=None, results_root=None, summary_only=F
         if tsq is True:
             tsq_reads = tsq_read_count(barcode, run.settings)
             tsq_display = f'{tsq_reads:,}' if tsq_reads is not None else '\u2014'
-            cards.insert(-1, '<article class="stat stat-tsq"><svg aria-hidden="true" viewBox="0 0 48 48"><path d="M16 5h16M20 5v14L8 39q-1 4 4 4h24q5 0 4-4L28 19V5M14 31h20"/></svg><div><h3>Reads containing TSQ</h3><strong>'
+            chromosome_index = next((i for i, card in enumerate(cards) if 'class="stat stat-5"' in card), len(cards))
+            cards.insert(chromosome_index, '<article class="stat stat-tsq"><svg aria-hidden="true" viewBox="0 0 48 48"><path d="M16 5h16M20 5v14L8 39q-1 4 4 4h24q5 0 4-4L28 19V5M14 31h20"/></svg><div><h3>Reads containing TSQ</h3><strong>'
                          + tsq_display + '</strong><p>After filtering</p></div></article>')
         if tvr is False and not mismatch_panels:
             cards = [card for card in cards if '<h3>TVR motifs</h3>' not in card]
@@ -113,8 +118,8 @@ def barcode_views(run, icons, histograms=None, results_root=None, summary_only=F
             + composition_section(repeat_row, title='Mismatch patterns' if mismatch_panels else variant_panel_title(run.settings),
                                   requested=True if mismatch_panels else repeats_requested, method=repeat_method)
             + positions_section(motifs, requested=repeats_requested, title=variant_panel_title(run.settings).replace(' patterns', ' Position Along Telomeres')) + '</div>'
-            + chromosome_section([c for c in comparisons['cells'] if c['barcode'] == barcode.label], cutoff_bp=short_cutoff_bp(run.settings, barcode))
-            + reads_section(barcode, results_root, show_completeness=km_enabled,summary_only=summary_only)
+            + (chromosome_section([c for c in comparisons['cells'] if c['barcode'] == barcode.label], cutoff_bp=short_cutoff_bp(run.settings, barcode)) if show_mapping else '')
+            + reads_section(barcode, results_root, show_completeness=km_enabled,summary_only=summary_only,track_sink=track_sink)
             + tsq_tandem_section(barcode, run.settings) + '</div>')
     navigation = '<nav class="barcode-navigation" aria-label="Choose a barcode"><strong>Explore a barcode</strong>' + ''.join(links) + '</nav>'
     return navigation, ''.join(pages)
@@ -130,32 +135,40 @@ def barcode_summary_section(run, comparisons):
     Returns:
         HTML for the per-barcode Key Statistics table.
     """
-    from ..shared.barcode_statistics import barcode_key_statistics, mismatch_statistics
+    from ..shared.barcode_statistics import barcode_key_statistics, mismatch_statistics, mapping_statistics_available
     from ..shared.short_telomeres import short_table_summary_html
     composition={r['barcode']:r for r in comparisons['composition']}
     mismatch_mode = tvr_enabled(run.settings) is False and tsq_enabled(run.settings) is not True and mismatch_enabled(run.settings) is True
     mismatch_rows = {r['barcode']: r for r in comparisons.get('mismatch_composition', [])}
+    show_mapping = mapping_statistics_available(run)
+    # Compute each barcode's statistics once and reuse them for availability
+    # decisions and table rows; do not repeat measurement aggregation.
+    summaries = []
+    for barcode in run.barcodes:
+        stats = barcode_key_statistics(barcode, run.settings, comparisons['cells'], composition.get(barcode.label))
+        motif_count = (mismatch_statistics(barcode, mismatch_rows.get(barcode.label))['mismatch_patterns']
+                       if mismatch_mode else stats['tvr_motifs'])
+        summaries.append((barcode, stats, motif_count))
+    show_motifs = (mismatch_mode or tvr_enabled(run.settings) is not False) and any(
+        count is not None for _, _, count in summaries)
     headers = ['Barcode', 'Total number of reads', 'Number of telomeric reads after filtration',
                'Telomeric reads after filtration (%)',
                'Median telomere length after filtration (kb)',
                'Short telomeres (%)',
-               *(['Mismatch patterns'] if mismatch_mode else ['TVR motifs'] if tvr_enabled(run.settings) is not False else []),
+               *(['Mismatch patterns' if mismatch_mode else 'TVR motifs'] if show_motifs else []),
                *(['Reads containing TSQ after filtration'] if tsq_enabled(run.settings) is True else []),
-               'Number of Chromosomes end found']
-    cells = comparisons['cells']; rows = []
-    for barcode in run.barcodes:
-        stats = barcode_key_statistics(barcode, run.settings, cells, composition.get(barcode.label))
-        motif_count = (mismatch_statistics(barcode, mismatch_rows.get(barcode.label))['mismatch_patterns']
-                       if mismatch_mode else stats['tvr_motifs'])
+               *(['Number of chromosome ends'] if show_mapping else [])]
+    rows = []
+    for barcode, stats, motif_count in summaries:
         values = [stats['total_reads'], stats['post_filtered_reads'],
                   f"{100 * stats['post_filtered_reads'] / stats['total_reads']:.2f}%"
                   if stats['total_reads'] and stats['post_filtered_reads'] is not None
                   and stats['post_filtered_reads'] <= stats['total_reads'] else None,
                   f"{stats['median_length_bp']/1000:.2f}" if stats['median_length_bp'] is not None else None,
                   None,  # Replaced by the shared three-method short-telomere cell below.
-                  *([motif_count] if mismatch_mode or tvr_enabled(run.settings) is not False else []),
+                  *([motif_count] if show_motifs else []),
                   *([tsq_read_count(barcode, run.settings)] if tsq_enabled(run.settings) is True else []),
-                  stats['chromosomes']]
+                  *([stats['chromosomes']] if show_mapping else [])]
         row = '<tr><td><a class="barcode-stat-link" href="#/barcode/'+barcode.id+'"><span class="barcode-stat-dot" aria-hidden="true"></span><span class="barcode-stat-name">'+escape(barcode.label.replace('barcode', 'Barcode '))+'</span></a></td>'
         for index, value in enumerate(values, 1):
             if index == 5:

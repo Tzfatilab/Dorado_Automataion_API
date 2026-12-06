@@ -36,6 +36,7 @@
   "nanotel": {
     "telomere_pattern": "CCCTAA",
     "min_density": 0.75,
+    "max_mismatch": 1,
     "use_filter": true,
     "summary_only": false,
     "include_km": false,

@@ -1,9 +1,11 @@
-"""Compact presentation of streamed Recalculate output; source logs stay intact."""
+"""Shared compact presentation for post-analysis and reanalysis; raw logs stay intact."""
 import re
 
 
 class RecalculationLog:
-    def __init__(self):
+    def __init__(self, reanalysis=True):
+        self.reanalysis = reanalysis
+        self.package_warning_shown = False
         self.json_depth = 0
         self.table = False
         self.barcode = None
@@ -14,6 +16,16 @@ class RecalculationLog:
 
     def format(self, line):
         line = line.strip()
+        # Consolidate compatibility notices, while preserving every other warning.
+        if re.search(r"package .+ was built under R version", line, re.I):
+            if self.package_warning_shown:
+                return None
+            self.package_warning_shown = True
+            return 'WARNING: Some R packages were built with another R version. Details are in the full run log.'
+        if not self.reanalysis and re.match(
+                r'^(?:(?:OK\s+)?PIPELINE COMPLETED SUCCESSFULLY|Total duration:|'
+                r'Complete R analysis pipeline finished successfully|NanoTel: Processed)', line, re.I):
+            return None
         important = re.search(r'\b(?:warning|error|failed|failure|halted|traceback|cancelled)\b', line, re.I)
         # Diagnostics must survive even if they interrupt a configuration/table dump.
         if important:
@@ -42,7 +54,7 @@ class RecalculationLog:
         match = re.match(r'Found (\d+) NanoTel summary files$', line, re.I)
         if match:
             self.total = int(match[1])
-            return f'Refiltering {self.total} barcodes'
+            return f"{'Refiltering' if self.reanalysis else 'Filtering'} {self.total} barcodes"
         match = re.match(r'(?:Processing NanoTel file:\s*|Refiltering )(barcode\d+)(?:_summary\.csv)?', line, re.I)
         if match:
             self.barcode = match[1].lower()
@@ -67,11 +79,11 @@ class RecalculationLog:
             if barcode == self.last_mapping:
                 return None
             self.last_mapping = barcode
-            return 'Refiltering saved mapping: ' + barcode
+            return ('Refiltering saved mapping: ' if self.reanalysis else 'Filtering mapping: ') + barcode
         if re.match(r'STEP 1: NANOTEL ANALYSIS', line, re.I):
             return 'Telomere filtering'
         if re.match(r'STEP 2: MAPPING ANALYSIS', line, re.I):
-            return 'Saved mapping filtering'
+            return 'Saved mapping filtering' if self.reanalysis else 'Mapping filtering'
         match = re.match(r'Completed processing for (barcode\d+) - Total reads:\s*(\d+)', line, re.I)
         if match:
             return f'{match[1].lower()}: {int(match[2]):,} reads passed mapping filters'
@@ -96,8 +108,8 @@ class RecalculationLog:
             r'All required packages loaded|Found |Unique barcodes found:|Barcode BARCODE\d+\s*:|'
             r'Generating (?:summary statistics|NanoTel analysis report|mapping analysis report|comprehensive pipeline report)|'
             r'(?:Summary statistics|Analysis report|Mapping report|Complete pipeline report) saved to:|'
-            r'(?:NanoTel|Mapping) batch analysis completed|Batch processing complete|Processed \d+ barcodes|'
-            r'Skipping methylation analysis|Output directories initialized|KM disabled for (?:reanalysis|recalculation|re-filtering)|'
+            r'(?:OK\s+)?(?:NanoTel|Mapping) batch analysis completed|Batch processing complete|Processed \d+ barcodes|'
+            r'Skipping (?:NanoTel|mapping|methylation) analysis|Output directories initialized|KM disabled for (?:reanalysis|recalculation|re-filtering)|'
             r'Post-analysis(?:$| steps:|: restoring)|Running post-analysis pipeline|'
             r'(?:OK\s+)?(?:.*NanoTel analysis completed successfully|Analysis completed successfully)|'
             r'Mapping filter mode:)', line, re.I):

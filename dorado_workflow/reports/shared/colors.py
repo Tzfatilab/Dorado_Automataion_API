@@ -34,7 +34,7 @@ def motif_color(label):
     """
     if label == 'TSQ':
         return '#005566'
-    if label.endswith(' (canonical)'):
+    if label == 'Canonical' or label.endswith(' (canonical)'):
         return '#7C3AED'
     # Mismatch sequences are combined into one presentation category.
     if label == 'Mismatch':

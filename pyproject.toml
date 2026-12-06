@@ -26,6 +26,7 @@ requires-python = ">=3.10"
 #   transitive packages are intentionally not repeated here.
 dependencies = [
     "openpyxl>=3.1,<4",
+    "reportlab>=4,<5",
     "plotly>=6,<7",
     "PySide6>=6.10,<7",
 ]

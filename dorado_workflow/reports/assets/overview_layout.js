@@ -15,6 +15,7 @@
       .overview-chart-grid>section>*{flex-shrink:0}
       .overview-plot-frame{position:relative;flex:0 0 auto;min-width:0;width:100%;overflow:hidden;isolation:isolate}
       .overview-panel-header{flex:none;margin-bottom:2px}
+      @media(min-width:1101px){.overview-chart-grid>section:not(.overview-full-width)>.overview-panel-header{min-height:104px;box-sizing:border-box}}
       .overview-panel-header.has-view-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:20px;row-gap:4px}
       .overview-panel-header.has-view-controls h2{margin:0}
       .overview-panel-header.has-view-controls .overview-panel-actions{justify-self:end;justify-content:flex-end;min-height:0}
@@ -78,6 +79,7 @@
           const width=Math.floor(graph.getBoundingClientRect().width);
           if(width<200||(width===lastWidth&&graph.layout.width===width&&graph.layout.height===height))return;lastWidth=width;
           const updates={autosize:false,width,height};
+          if(number===2||number===3)Object.assign(updates,{'margin.b':85,'margin.l':75,'margin.r':24});
           if(number===2)updates['margin.t']=graph.data.some(trace=>trace.meta?.barcodeDistributionLegend)?135:88;
           if(number===5)Object.assign(updates,{'margin.l':75,'margin.r':95,'margin.t':35,'margin.b':85,
             'xaxis.tickangle':-45,'xaxis.tickfont.size':12,'yaxis.tickfont.size':12});

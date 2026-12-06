@@ -15,9 +15,9 @@ def chromosome_section(cells, *, cutoff_bp=None):
     Returns:
         HTML markup for chromosome section.
     """
-    heading = '<section><h2><span class="number">7</span>Chromosome Comparison</h2>'
     if not cells:
-        return heading + '<p class="note">Unavailable: no unambiguous chromosome mappings for post-filtered reads.</p></section>'
+        return ''
+    heading = '<section><h2><span class="number">7</span>Chromosome Comparison</h2>'
     import plotly.graph_objects as go
     # Natural chromosome ordering keeps chr10 after chr9, with X/Y at the end.
     cells = sorted(cells, key=lambda c: chromosome_sort_key(c['chromosome']))

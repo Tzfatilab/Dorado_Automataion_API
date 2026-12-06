@@ -137,3 +137,16 @@ def barcode_key_statistics(barcode, settings, cells, composition=None):
         'tvr_motifs': tvr['motifs'],
         'chromosomes': len(ends) if ends is not None else None,
     }
+
+
+def mapping_statistics_available(run):
+    """Show mapping statistics only for a requested stage with measured counts.
+
+    Numeric zero is valid evidence; a disabled stage is not a zero result.
+    Legacy reports without a stage flag may use their saved alignment evidence.
+    """
+    stage = run.stages.get('mapping')
+    if stage and stage.status == 'available' and stage.value is False:
+        return False
+    from .mapping_labels import chromosome_ends
+    return any(chromosome_ends(barcode) is not None for barcode in run.barcodes)

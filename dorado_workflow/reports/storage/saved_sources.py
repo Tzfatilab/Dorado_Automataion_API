@@ -14,12 +14,16 @@ def source_folders(nanotel):
     from dorado_workflow.utils.source_discovery import barcode_directories
     local = {folder.name: folder for folder in barcode_directories(nanotel)
              if any((folder / name).exists() for name in ('reads', 'report_details', 'report_details.zip'))}
-    path = Path(nanotel) / MANIFEST
+    from dorado_workflow.utils.source_discovery import source_files
+    paths = list(source_files(nanotel, MANIFEST))
+    if len(paths) > 1:
+        raise ValueError('Duplicate saved report source manifests')
+    path = paths[0] if paths else Path(nanotel) / MANIFEST
     if path.is_file():
-        info = path.stat()
+        info = (path.archive if isinstance(path, ArchivedDetail) else path).stat()
         return dict(_source_folders(path, info.st_mtime_ns, info.st_size, False)) | local
-    # Completed recalculations keep internal source references in their unified
-    # Excel instead of a separate JSON file in the user's results directory.
+    # Legacy recalculations kept source references in their unified Excel.
+    # Current projects retain the native manifest in source_data.zip instead.
     for book in (Path(nanotel) / 'nanotel_results.xlsx', Path(nanotel).parent / 'nanotel_summary.xlsx'):
         if book.is_file():
             info = book.stat()

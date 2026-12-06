@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from openpyxl import load_workbook, Workbook
+from openpyxl.cell import WriteOnlyCell
+from dorado_workflow.reports.storage.saved_sources import ArchivedDetail
 from dorado_workflow.utils.source_links import link_source
 from dorado_workflow.utils.source_discovery import source_files
 from dorado_workflow.reports.storage.saved_sources import source_folders, MANIFEST
@@ -44,12 +46,9 @@ class ProjectSources:
                 if label in summaries:
                     raise ValueError("Duplicate NanoTel source summaries: " + label)
                 summaries[label] = path
-        workbook = results / "nanotel_summary.xlsx"
-        if not workbook.is_file():
-            workbook = results / "reports" / "post_analysis_sources" / "nanotel_summary.xlsx"
-        if not workbook.is_file():
-            workbook = results / "nanotel" / "nanotel_results.xlsx"
-        workbook = workbook if workbook.is_file() else None
+        candidates = [results / 'reports/post_analysis_sources/nanotel_summary.xlsx',
+                      results / 'nanotel_summary.xlsx', results / 'nanotel/nanotel_results.xlsx']
+        workbook = next((path for path in candidates if path.is_file()), None)
         settings, organism = {}, None
         config = results / "reports" / "r_pipeline_config.json"
         snapshot = results / "reports" / "nanotel_source_settings.json"
@@ -146,21 +145,32 @@ class ProjectSources:
             context.logger.info("KM disabled for reanalysis; saved KM tables are not copied.")
         book = load_workbook(self.workbook, read_only=True, data_only=True) if self.workbook else None
         referenced_folders = {}
+        evidence = None
         try:
             for label, source in self.summaries.items():
                 check_cancelled()
                 output = target / (label + "_summary.csv")
-                if isinstance(source, Path):
-                    link_source(source, output)
+                if isinstance(source, (Path, ArchivedDetail)):
+                    if isinstance(source, ArchivedDetail):
+                        with source.open('rb') as src, output.open('wb') as dest:
+                            for block in iter(lambda: src.read(1024*1024), b''):
+                                check_cancelled();dest.write(block)
+                    else:
+                        link_source(source, output)
                     # Keep only a directory reference: no per-read links, copies,
                     # or ZIP extraction in the recalculated project.
-                    inherited = source_folders(source.parent)
+                    inherited = source_folders(self.results / 'nanotel')
                     detail_folder = inherited.get(label, source.parent if source.parent.name == label else source.parent / label)
                     if detail_folder.name == label and detail_folder.is_dir():
                         referenced_folders[label] = str(detail_folder.resolve())
-                    analysis = source.parent / (label + "_analysis.json")
-                    if analysis.is_file():
-                        link_source(analysis, target / analysis.name)
+                    analysis = source.with_name(label + '_analysis.json')
+                    if analysis.is_file() and (not isinstance(analysis, ArchivedDetail) or analysis.exists()):
+                        if isinstance(analysis, ArchivedDetail):
+                            with analysis.open('rb') as src, (target / analysis.name).open('wb') as dest:
+                                import shutil
+                                shutil.copyfileobj(src,dest,1024*1024)
+                        else:
+                            link_source(analysis, target / analysis.name)
                 else:
                     sheet = book[source]
                     with output.open("w", newline="", encoding="utf-8") as stream:
@@ -185,8 +195,18 @@ class ProjectSources:
                 if reuse_km and path.is_file(): link_source(path, target / name)
             # Keep motif/coverage provenance and input counts, never old filtered
             # rows, mappings, aggregate figures or summary statistics.
-            evidence = Workbook()
-            evidence.remove(evidence.active)
+            evidence = Workbook(write_only=True)
+            source_rows_written = 0
+            def source_row(sheet, row):
+                nonlocal source_rows_written
+                source_rows_written += 1
+                if source_rows_written % 256 == 0: check_cancelled()
+                cells = []
+                for v in row:
+                    c = WriteOnlyCell(sheet, value=v)
+                    if isinstance(v, str): c.data_type = 's'
+                    cells.append(c)
+                sheet.append(cells)
             evidence_sheet_names = {"Read motifs", "Read repeat summaries", "Barcode source counts", "NanoTel analysis facts"}
             if reuse_km:
                 evidence_sheet_names.update({"KM by barcode", "KM run statistics"})
@@ -199,7 +219,7 @@ class ProjectSources:
                             from dorado_workflow.reports.shared.organism import is_km_field
                             if not reuse_km and name == 'NanoTel analysis facts' and is_km_field(row[1]):
                                 continue
-                            dest.append(row)
+                            source_row(dest, row)
             # Full runs retain analysis fields in their automatic workbook,
             # rather than loose JSON. Carry those fields into the source sheet
             # already used by both report modes, without recreating JSON files.
@@ -212,10 +232,7 @@ class ProjectSources:
                     from dorado_workflow.reports.shared.organism import is_km_field
                     if not reuse_km and is_km_field(row['Source field']):
                         continue
-                    retained.append([row[key] for key in HEADERS])
-                    for cell in retained[retained.max_row]:
-                        if isinstance(cell.value, str):
-                            cell.data_type = 's'
+                    source_row(retained, [row[key] for key in HEADERS])
             metadata = evidence.create_sheet("_source_Run metadata")
             metadata.append(["Field", "Part", "Value"])
             updated_settings = dict(self.settings)
@@ -232,12 +249,22 @@ class ProjectSources:
             for sheet in evidence:
                 if sheet.title.startswith("_source_"): sheet.sheet_state = "hidden"
             results = context.path_manager.get_r_analysis_dir_path()
-            destination = (results / "nanotel_summary.xlsx" if context.config_manager.get_nanotel_params().get("summary_only", False)
-                           else results / "reports" / "post_analysis_sources" / "nanotel_summary.xlsx")
+            destination = results / 'reports' / 'post_analysis_sources' / 'nanotel_summary.xlsx'
             destination.parent.mkdir(parents=True, exist_ok=True)
-            evidence.save(destination)
-            evidence.close()
+            from dorado_workflow.reports.exports.workbook_io import save_cancellable
+            temporary = destination.with_suffix('.tmp.xlsx')
+            try:
+                with temporary.open('w+b') as stream:
+                    save_cancellable(evidence, stream, check_cancelled)
+                check_cancelled()
+                import os
+                os.replace(temporary,destination)
+            finally:
+                temporary.unlink(missing_ok=True)
         finally:
+            if evidence is not None:
+                from dorado_workflow.reports.exports.workbook_io import close_streaming_workbook
+                close_streaming_workbook(evidence)
             if book: book.close()
 
     def prepare_mapping(self, operator, check_cancelled):
@@ -332,7 +359,7 @@ class ProjectSources:
         try:
             for barcode, source in self.summaries.items():
                 check_cancelled()
-                if isinstance(source, Path):
+                if isinstance(source, (Path, ArchivedDetail)):
                     with source.open(newline="", encoding="utf-8-sig") as stream:
                         rows = csv.reader(stream)
                         next(rows, None)

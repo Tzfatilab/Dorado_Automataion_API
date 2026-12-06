@@ -17,6 +17,7 @@ from ..processors.basecaller import BasecallerProcessor
 from ..processors.demuxer import DemuxProcessor
 from ..processors.nanotel import NanoTelProcessor
 from ..processors.r_analyzer import RAnalyzer
+from ..utils.cancellation import WorkflowCancelled
 
 
 class WorkflowOperator:
@@ -308,8 +309,8 @@ class WorkflowOperator:
         """Shared pipeline tail for normal runs and existing-project recovery.
 
         Source restoration is only needed when entering from a previous project;
-        filtering, mapping, workbook and Summary report generation always use
-        the existing RAnalyzer processor and its normal failure handling.
+        filtering and mapping use RAnalyzer. Report publication completes here
+        for both CLI and GUI callers, including reanalysis of saved results.
 
         Args:
             run_filtration: Whether to filter exported NanoTel measurements. Default: True.
@@ -322,16 +323,52 @@ class WorkflowOperator:
         Returns:
             ProcessorResult on success, or None when post-analysis fails.
         """
-        check_cancelled = check_cancelled or (lambda: None)
+        check_cancelled = check_cancelled or self.context.command_executor.check_cancelled
         if source is not None:
             check_cancelled()
             source.restore(self.context, check_cancelled)
             if run_mapping:
                 source.prepare_mapping(self, check_cancelled)
         check_cancelled()
-        return self._run_step('r_analyzer', 'Post-analysis', self.r_analyzer,
-                              run_filtration=run_filtration, run_mapping=run_mapping,
-                              run_methylation=run_methylation, step=step)
+        result = self._run_step('r_analyzer', 'Post-analysis', self.r_analyzer,
+                               run_filtration=run_filtration, run_mapping=run_mapping,
+                               run_methylation=run_methylation, step=step)
+        analysis_enabled = self.context.config_manager.get_r_analysis_params().get('run_nanotel_analysis', True)
+        if result is None or not run_filtration or not analysis_enabled:
+            return result
+        try:
+            paths = self.context.path_manager
+            if self.context.config_manager.get_nanotel_params().get('summary_only', False):
+                # RAnalyzer has already written the compact report and workbook.
+                from ..reports.shared.report_identity import summary_dashboard_path
+                dashboard = summary_dashboard_path(paths.get_r_analysis_dir_path())
+                workbook = result.get_output('nanotel_summary_workbook')
+            else:
+                from .report_publication import publish_run_report
+                self.context.logger.info('Generating All Barcodes dashboard and Excel workbook...')
+                dashboard = Path(publish_run_report(
+                    paths.get_results_dir_path(), paths.get_nanotel_output_dir_path(),
+                    progress=self.context.logger.info, check_cancelled=check_cancelled))
+                workbook = dashboard.with_name('nanotel_results.xlsx')
+            check_cancelled()
+            pdf = Path(workbook).with_name('barcode_summary.pdf') if workbook is not None else None
+            if not dashboard.is_file() or workbook is None or not Path(workbook).is_file() or not pdf.is_file():
+                raise FileNotFoundError('Analysis finished without the requested dashboard, Excel workbook or barcode-summary PDF')
+            result.output_paths.update(dashboard=dashboard, nanotel_workbook=Path(workbook), barcode_summary_pdf=pdf)
+            self.results['report'] = ProcessorResult(True, output_paths={
+                'dashboard': dashboard, 'nanotel_workbook': Path(workbook), 'barcode_summary_pdf': pdf})
+            self.context.logger.info(f'Dashboard: {dashboard}')
+            self.context.logger.info(f'NanoTel summary (Excel): {workbook}')
+            self.context.logger.info(f'Barcode summary (PDF): {pdf}')
+        except WorkflowCancelled:
+            raise
+        except Exception as exc:
+            import traceback
+            self.context.logger.error(f'Dashboard/Excel export could not be completed: {exc}')
+            self.context.logger.error(traceback.format_exc(), gui_visible=False)
+            self.results['report'] = ProcessorResult(False, error=str(exc))
+            return None  # Scientific outputs remain available for recovery.
+        return result
 
     # ------------------------------ Full workflows ------------------------------
 
@@ -434,7 +471,8 @@ class WorkflowOperator:
         original_input = Path(path_input)
         use_existing_bam_alignment = (
             bam_is_aligned
-            and any(original_input.rglob("*.bam"))
+            and ((original_input.is_file() and original_input.suffix.lower() == '.bam')
+                 or any(original_input.rglob("*.bam")))
         )
 
         total_steps = 3 if do_mapping else 2
@@ -490,6 +528,8 @@ class WorkflowOperator:
                 # alignment. Reanalyze bypasses this helper and links saved BAMs.
                 kwargs = ({'nanotel_sources': self.nanotel.mapping_sources} if subtelomeric
                           else dict(alignment_kwargs or {}))
+                if not subtelomeric:
+                    kwargs['barcode_inputs'] = self.nanotel.barcode_inputs
                 if alignment_step is not None:
                     kwargs['step'] = alignment_step
                 if self._run_step('aligner', 'Alignment', self.aligner,

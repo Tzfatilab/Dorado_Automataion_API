@@ -91,14 +91,11 @@ window.renderReadRepeats = (parent, read) => {
     try { data = JSON.parse(document.getElementById('read-tracks-' + read.id)?.textContent || 'null'); } catch (_) {}
   }
   const summary = window.readRepeatSummary(data);
+  if (!summary) return null;  // Missing evidence: omit both panels entirely.
   const grid = add('div', '', parent); grid.className = 'read-repeat-panels';
   const detected = add('section', '', grid), composition = add('section', '', grid);
   const regionsHeading=add('h3', summary?.regions.some(region=>region.motif==='TSQ')?'TVRs, TSQ and unassigned regions':'TVRs and unassigned regions', detected);
   add('h3', 'Repeat composition in telomere region', composition);
-  if (!summary) {
-    [detected, composition].forEach(panel => add('p', 'Complete motif positions and a TVR-inclusive telomere interval are required.', panel).className = 'note');
-    return grid;
-  }
   const span = summary.end - summary.start;
   const shortUnassigned=summary.unassignedRegions.filter(region=>region.end-region.start<4);
   const hiddenBases=shortUnassigned.reduce((total,region)=>total+region.end-region.start,0);

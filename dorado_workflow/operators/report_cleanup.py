@@ -188,3 +188,79 @@ def cleanup_legacy_reports(root, page):
             old_folder.rmdir()
         except PermissionError:
             warnings.warn(f'Dashboard saved, but Windows prevented removal of empty folder: {old_folder}', RuntimeWarning)
+
+
+def cleanup_summary_sequences(nanotel_root, check_cancelled=None):
+    """Discard local sequence copies after successful Summary publication.
+
+    Mapping uses its temporary inputs before this point. Never descend into a
+    linked barcode folder or follow a sequence-directory link to source reads.
+    Numeric summaries and alignment outputs remain available for reanalysis.
+    """
+    import os
+    import shutil
+    import stat
+    from dorado_workflow.utils.source_discovery import barcode_directories
+
+    def linked(path):
+        return path.is_symlink() or (os.name == 'nt' and path.exists() and
+            bool(getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+    source_root = Path(nanotel_root)
+    if linked(source_root):
+        return 0
+    root = source_root.resolve()
+    scope = root.parent if root.name == 'nanotel' else root
+    check_cancelled = check_cancelled or (lambda: None)
+    removed = 0
+    for barcode in [root, *barcode_directories(root)]:
+        if linked(barcode) or not barcode.resolve().is_relative_to(scope):
+            continue
+        for name in ('reads', 'original_reads'):
+            check_cancelled()
+            folder = barcode / name
+            if not folder.exists() and not folder.is_symlink():
+                continue
+            try:
+                if folder.is_symlink():
+                    folder.unlink()
+                elif linked(folder):
+                    os.rmdir(folder)  # Remove a junction itself, never its target.
+                elif folder.is_dir() and folder.resolve().is_relative_to(scope):
+                    shutil.rmtree(folder)
+                else:
+                    continue
+                removed += 1
+            except OSError as exc:
+                warnings.warn(f'Summary reports saved; could not remove sequence copy {folder}: {exc}', RuntimeWarning)
+    return removed
+
+
+def cleanup_empty_report_folders(nanotel_root):
+    """Remove empty generated folders after publication, without deleting files."""
+    from dorado_workflow.utils.source_discovery import barcode_directories
+    root = Path(nanotel_root).resolve()
+    scope = root.parent if root.name == 'nanotel' else root
+    barcodes = barcode_directories(root)
+    for parent in [root, *barcodes]:
+        folder = parent / 'report_details'
+        if (folder.is_symlink() or not folder.is_dir()
+                or not folder.resolve().is_relative_to(scope) or any(folder.iterdir())):
+            continue
+        try:
+            folder.rmdir()  # Non-recursive: a concurrent new file prevents removal.
+        except OSError:
+            pass  # An empty directory held open by Windows does not fail a report.
+    # Source archiving may leave only empty barcode/supporting-data folders.
+    # Each rmdir is non-recursive, so existing reports and archives are retained.
+    folders = [*barcodes, root / 'supporting_data']
+    if root.name == 'nanotel':
+        folders.append(root)
+    for folder in folders:
+        if (folder.is_symlink() or not folder.is_dir()
+                or not folder.resolve().is_relative_to(scope)):
+            continue
+        try:
+            folder.rmdir()
+        except OSError:
+            pass  # Nonempty or temporarily locked folders remain in place.

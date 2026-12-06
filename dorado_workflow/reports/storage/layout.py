@@ -35,7 +35,7 @@ def atomic_text(path, text):
 def organize_supporting_data(root):
     """Move native barcode data beneath one folder without merging or overwriting."""
     root = Path(root).resolve()
-    destination = root / 'supporting_data'
+    destination = root.parent / 'supporting_data'
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
         raise ValueError('Invalid supporting-data directory')
     moves = []
@@ -44,7 +44,7 @@ def organize_supporting_data(root):
             continue
         target = destination / folder.name
         if (folder.is_symlink() or not folder.resolve().is_relative_to(root)
-                or not target.resolve().is_relative_to(root)):
+                or not target.resolve().is_relative_to(root.parent)):
             raise ValueError('Barcode data path leaves the NanoTel directory')
         if target.exists():
             raise FileExistsError(f'Supporting data already exists: {target}')
@@ -106,24 +106,29 @@ def report_index(root):
     Returns:
         HTML linking the saved human-facing barcode reports.
     """
+    root = Path(root).resolve()
+    scope = root.parent if root.name == 'nanotel' else root
     sections = []
     from dorado_workflow.utils.source_discovery import barcode_directories
     for folder in barcode_directories(root):
-        if not folder.is_dir() or not folder.resolve().is_relative_to(root.resolve()):
+        if not folder.is_dir() or not folder.resolve().is_relative_to(scope):
             continue
         links = []
         # Only human-facing reports belong in the index; intermediate density,
         # motif and coverage exports remain under each barcode/report_details.
         for path in sorted([*folder.glob('*'), *folder.glob('plots/*'), *folder.glob('summaries/*')]):
-            if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+            if not path.is_file() or not path.resolve().is_relative_to(scope):
                 continue
             if path.suffix.lower() not in ('.html', '.png', '.txt', '.xlsx'):
                 continue
             if path.name.endswith(('_reads_ids.txt', '_results.txt')) or '_telomere_' in path.name:
                 continue
-            url = quote(path.relative_to(root).as_posix(), safe='/')
+            url = quote(Path(os.path.relpath(path, root)).as_posix(), safe='/')
             links.append(f'<li><a href="{url}">{escape(path.relative_to(folder).as_posix())}</a></li>')
-        sections.append(f'<section><h2>{escape(folder.name)}</h2><ul>{"".join(links)}</ul></section>')
+        if links:
+            sections.append(f'<section><h2>{escape(folder.name)}</h2><ul>{"".join(links)}</ul></section>')
+    if not sections:
+        return ''
     return ('<details class="note saved-barcode-reports"><summary>Saved barcode reports</summary>'
             + ''.join(sections) + '</details>')
 

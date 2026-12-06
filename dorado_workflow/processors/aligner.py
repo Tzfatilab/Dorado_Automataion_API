@@ -11,7 +11,7 @@ from .base import ProcessorBase, ProcessorResult, WorkflowContext
 from ..utils.cancellation import WorkflowCancelled
 from ..utils.source_links import link_source
 from ..utils.shell_commands import format_command
-from datetime import datetime
+from ..managers.barcode_manager import BarcodeManager
 import os
 import re
 import shutil
@@ -107,7 +107,7 @@ class AlignmentProcessor(ProcessorBase):
     def execute(self, input_dir: str, organism: str = "mouse",
                 input_type: str = "auto",
                 use_existing_alignment: bool = False, link_inputs_only: bool = False,
-                nanotel_sources=None) -> ProcessorResult:
+                nanotel_sources=None, barcode_inputs=None) -> ProcessorResult:
         """Execute the alignment process.
 
         Args:
@@ -147,16 +147,14 @@ class AlignmentProcessor(ProcessorBase):
                 aligned_bams = self._run_subtelomeric_alignment(nanotel_sources, organism)
             elif use_existing_alignment:
                 self.context.logger.info("Preparing existing aligned BAM files")
-                aligned_bams = self._stage_existing_aligned_bams(Path(input_dir), link_inputs_only=link_inputs_only)
+                aligned_bams = self._stage_existing_aligned_bams(Path(input_dir), link_inputs_only=link_inputs_only,
+                    barcode_inputs=barcode_inputs)
             else:
-                prepared_input = self._prepare_alignment_input(
-                    Path(input_dir), input_type, link_inputs_only=link_inputs_only
-                )
-
                 self.context.logger.info(
                     f"Running minimap2 alignment ({input_type.upper()} input)"
                 )
-                aligned_bams = self._run_minimap2_alignment(prepared_input, organism, input_type)
+                aligned_bams = self._run_minimap2_alignment(Path(input_dir), organism, input_type,
+                    barcode_inputs=barcode_inputs)
             self._write_alignment_summary(aligned_bams)
 
             # Collect statistics
@@ -188,7 +186,8 @@ class AlignmentProcessor(ProcessorBase):
             self.log_complete(result)
             return result
 
-    def _run_minimap2_alignment(self, input_dir: Path, organism: str, input_type: str) -> list[Path]:
+    def _run_minimap2_alignment(self, input_dir: Path, organism: str, input_type: str,
+                                *, barcode_inputs=None) -> list[Path]:
         """Align all input files with minimap2 and return sorted BAM paths.
 
         Args:
@@ -204,13 +203,12 @@ class AlignmentProcessor(ProcessorBase):
         reference = Path(config.get_reference_path(organism))
         preset = alignment_params.get("minimap_preset", "map-ont")
 
-        input_files = self._find_alignment_inputs(input_dir, input_type)
-        if not input_files:
+        tasks = self._alignment_tasks(input_dir, input_type, barcode_inputs)
+        if not tasks:
             raise RuntimeError(f"No {input_type.upper()} files found for alignment in: {input_dir}")
 
         aligned_bams = []
-        for index, input_file in enumerate(input_files, 1):
-            barcode = self._extract_barcode(input_file) or f"{input_type}{index:02d}"
+        for index, (barcode, input_file) in enumerate(tasks, 1):
             output_bam = self.output_dir / f"aligned_{barcode}_{index}.bam"
             self._align_one_file(input_file, output_bam, reference, preset, input_type)
             self._index_bam(output_bam)
@@ -218,7 +216,8 @@ class AlignmentProcessor(ProcessorBase):
 
         return aligned_bams
 
-    def _stage_existing_aligned_bams(self, input_dir: Path, *, link_inputs_only=False) -> list[Path]:
+    def _stage_existing_aligned_bams(self, input_dir: Path, *, link_inputs_only=False,
+                                    barcode_inputs=None) -> list[Path]:
         """Stage existing BAMs and create indexes only in the new run directory.
 
         Recalculation sets link_inputs_only so large BAMs never silently fall
@@ -231,13 +230,12 @@ class AlignmentProcessor(ProcessorBase):
         Returns:
             Paths to existing BAMs staged in the new aligned directory.
         """
-        bam_files = self._find_barcode_bams(input_dir)
-        if not bam_files:
+        tasks = self._alignment_tasks(input_dir, 'bam', barcode_inputs)
+        if not tasks:
             raise RuntimeError(f"No barcode BAM files found in: {input_dir}")
 
         staged_bams = []
-        for index, bam_file in enumerate(bam_files, 1):
-            barcode = self._extract_barcode(bam_file) or f"bam{index:02d}"
+        for index, (barcode, bam_file) in enumerate(tasks, 1):
             destination = self.output_dir / f"aligned_{barcode}_{index}.bam"
             if link_inputs_only:
                 link_source(bam_file, destination)
@@ -262,7 +260,9 @@ class AlignmentProcessor(ProcessorBase):
             list[Path]: Sorted list of matching values.
         """
         if input_type == "bam":
-            return self._find_barcode_bams(input_dir)
+            return sorted(path for path in input_dir.rglob('*')
+                          if path.is_file() and path.suffix.lower() == '.bam'
+                          and not self._is_skipped_bam(path.relative_to(input_dir)))
 
         return sorted(
             path for path in input_dir.rglob("*")
@@ -570,65 +570,52 @@ class AlignmentProcessor(ProcessorBase):
                 length += int(count)
         return length
 
-    def _prepare_alignment_input(self, input_path: Path, input_type: str,
-                                 *, link_inputs_only: bool = False) -> Path:
-        """Flatten barcode BAM paths for alignment without changing their contents.
+    def _alignment_tasks(self, input_dir, input_type, barcode_inputs=None):
+        """Carry known task identities into alignment; scope legacy lookup locally.
 
-        Args:
-            input_path: Path; input path.
-            input_type: str; selected input kind, such as BAM, FASTQ or auto.
-            link_inputs_only: Reject copying saved BAM inputs when linking fails.
-
-        Returns:
-            Directory containing FASTQ inputs or staged barcode BAM files.
+        FASTQ tasks come directly from NanoTel. BAM input is a different source
+        tree, so pair its explicit barcode folders with those same known labels.
+        Only standalone/flat legacy files require a filename lookup.
         """
-        if input_type != "bam":
-            return input_path
+        tasks = []
+        known = None
+        if barcode_inputs is not None:
+            known = {source['barcode'] for source in barcode_inputs}
+            if not known or len(known) != len(barcode_inputs):
+                raise ValueError("Unique NanoTel barcode inputs are required.")
+            if any(not re.fullmatch(r'barcode[0-9]+', label) for label in known):
+                raise ValueError("Invalid NanoTel barcode identity.")
+            if input_type == 'fastq':
+                for source in barcode_inputs:
+                    files = self._find_alignment_inputs(Path(source['input_dir']), 'fastq')
+                    tasks.extend((source['barcode'], path) for path in files)
 
-        bam_files = self._find_barcode_bams(input_path)
-        if not bam_files:
-            raise RuntimeError(f"No barcode BAM files found for alignment in: {input_path}")
+        if not (known is not None and input_type == 'fastq'):
+            for path in self._find_alignment_inputs(input_dir, input_type):
+                relative = path.relative_to(input_dir)
+                if self._is_skipped_bam(relative):
+                    continue
+                # Match complete folder labels, never fragments of run IDs.
+                folders = [part for part in relative.parts[:-1]
+                           if re.fullmatch(r'(?:barcode|bc)[0-9]+', part, re.I)]
+                if re.fullmatch(r'(?:barcode|bc)[0-9]+', input_dir.name, re.I):
+                    folders.insert(0, input_dir.name)
+                labels = {BarcodeManager().normalize_barcode(part) for part in folders}
+                if len(labels) > 1:
+                    raise ValueError(f"Conflicting barcode folders: {relative}")
+                barcode = next(iter(labels)) if labels else self._extract_barcode(Path(path.name))
+                if barcode is None:
+                    raise ValueError(f"No explicit barcode identity for alignment input: {relative}")
+                if known is None or barcode in known:
+                    tasks.append((barcode, path))
 
-        staging_root = self.context.path_manager.get_processing_dir_path() / "alignment_input"
-        staging_dir = staging_root / datetime.now().strftime("%Y-%m-%d_T%H-%M-%S")
-
-        try:
-            for index, bam_file in enumerate(bam_files, 1):
-                staging_dir.mkdir(parents=True, exist_ok=True)
-                barcode = self._extract_barcode(bam_file) or f"bam{index:02d}"
-                link_path = staging_dir / f"{barcode}_{index}_{bam_file.name}"
-                if link_inputs_only:
-                    link_source(bam_file, link_path)
-                else:
-                    self._link_or_copy_bam(bam_file, link_path)
-        except Exception:
-            if staging_dir.exists() and not any(staging_dir.iterdir()):
-                staging_dir.rmdir()
-            raise
-
-        self.context.logger.info(
-            f"Prepared {len(bam_files)} barcode BAM files for alignment",
-            gui_visible=False,
-        )
-        return staging_dir
-
-    def _find_barcode_bams(self, input_path: Path) -> list[Path]:
-        """Find barcode bams.
-
-        Args:
-            input_path: Path; input path.
-
-        Returns:
-            list[Path]: Sorted list of matching values.
-        """
-        bam_files = [
-            path for path in input_path.rglob("*")
-            if path.is_file()
-            and path.suffix.lower() == ".bam"
-            and self._extract_barcode(path)
-            and not self._is_skipped_bam(path)
-        ]
-        return sorted(bam_files)
+        if known is not None:
+            missing = known - {barcode for barcode, path in tasks}
+            if missing:
+                raise ValueError(f"Missing alignment input for NanoTel barcodes: {', '.join(sorted(missing))}")
+        if len({path.resolve() for barcode, path in tasks}) != len(tasks):
+            raise ValueError("An alignment input belongs to more than one barcode task.")
+        return sorted(tasks, key=lambda task: (task[0], str(task[1])))
 
     @staticmethod
     def _extract_barcode(path: Path) -> Optional[str]:
@@ -640,16 +627,11 @@ class AlignmentProcessor(ProcessorBase):
         Returns:
             Optional[str]: Formatted text for the requested output.
         """
-        # Prefer explicit barcode labels over abbreviated labels anywhere in
-        # the path. A run ID such as bc29e4db is not barcode29.
-        parts = re.split(r"[\\/]", str(path))
-        for pattern in (r"(?<![A-Za-z0-9])barcode(\d+)(?![A-Za-z0-9])",
-                        r"(?<![A-Za-z0-9])bc(\d+)(?![A-Za-z0-9])"):
-            for part in reversed(parts):
-                match = re.search(pattern, part, re.IGNORECASE)
-                if match:
-                    return f"barcode{int(match.group(1)):02d}"
-        return None
+        # Legacy lookup is shared with NanoTel discovery and limited to the
+        # filename/immediate parent, never the entire absolute path.
+        manager = BarcodeManager()
+        label = manager.extract_barcode(str(path))
+        return manager.normalize_barcode(label) if label else None
 
     @staticmethod
     def _is_skipped_bam(path: Path) -> bool:
