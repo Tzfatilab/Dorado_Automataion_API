@@ -1018,6 +1018,9 @@ get_sub_density <- function(sub_irange, ranges) {
 # subseq_end (Subsequence end on the analyzed-read axis); with_mismatches (Whether canonical
 # searching allows one mismatch); tvr_patterns (Additional selected TVR motifs)
 # Outputs: Candidate left boundary, preserving the search sentinel when no hit is found.
+# As in the density search, keep only the part of each motif hit inside the
+# searched sequence. With mismatches, matchPattern can report overhanging
+# hits (for example end 50 in a 49-base read); these are not read bases.
 multi_pattern_step_left <- function(read,patterns, subseq_start, subseq_end, with_mismatches = FALSE, tvr_patterns = NULL) {
   new_start <- Inf
 
@@ -1035,6 +1038,7 @@ multi_pattern_step_left <- function(read,patterns, subseq_start, subseq_end, wit
 
   for(pat in patterns) {
     curr_mp <- matchPattern(pattern = pat, subject = subseq(read, start = subseq_start, end = subseq_end), max.mismatch = as.numeric(with_mismatches) )
+    curr_mp <- trim(curr_mp)
     if(length(curr_mp) > 0) {
       new_start <- min(new_start, min(start(curr_mp)))
     }
@@ -1089,6 +1093,7 @@ multi_pattern_step_right <- function(read,patterns, subseq_start, subseq_end, wi
 
   for(pat in patterns) {
     curr_mp <- matchPattern(pattern = pat, subject = subseq(read, start = subseq_start, end = subseq_end), max.mismatch = as.numeric(with_mismatches) )
+    curr_mp <- trim(curr_mp)
     if(length(curr_mp) > 0) {
       new_end <- max(new_end,max(end(curr_mp)))
     }
@@ -1154,6 +1159,7 @@ search_left_patterns <- function(read, start_index, subseq_width = 18, step_size
         curr_mp <- matchPattern(pattern = pattern,
                                 subject = subseq(read, start = subseq_start, end = curr_end),
                                 max.mismatch = as.numeric(with_mismatch) )
+        curr_mp <- trim(curr_mp)
         if(length(curr_mp) == 0) {
           break
         }
@@ -1222,6 +1228,7 @@ search_right_patterns <- function(read, end_index, subseq_width = 18, step_size 
         curr_mp <- matchPattern(pattern = pattern,
                                 subject = subseq(read, start = curr_start, end = subseq_end ),
                                 max.mismatch = as.numeric(with_mismatch) )
+        curr_mp <- trim(curr_mp)
 
         if(length(curr_mp) == 0) {
           break

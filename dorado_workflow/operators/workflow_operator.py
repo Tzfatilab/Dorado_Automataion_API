@@ -142,7 +142,14 @@ class WorkflowOperator:
         Returns:
             bool: Boolean result.
         """
-        self.context.logger.section_header("WORKFLOW COMPLETED SUCCESSFULLY")
+        nanotel = self.results.get('nanotel')
+        failed = nanotel.get_statistic('failed_barcodes', 0) if nanotel else 0
+        self.context.logger.section_header(
+            "WORKFLOW COMPLETED WITH WARNINGS" if failed else "WORKFLOW COMPLETED SUCCESSFULLY")
+        if failed:
+            names = [barcode for barcode, ok in nanotel.get_statistic('barcode_results', {}).items() if not ok]
+            self.context.logger.warning(
+                f"Failed NanoTel barcodes excluded from mapping and reports: {', '.join(names)}")
         self._print_workflow_summary()
         return True
 

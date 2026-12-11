@@ -12,6 +12,7 @@ import gzip
 import json
 import math
 import re
+import tempfile
 from .base import ProcessorBase, ProcessorResult, WorkflowContext
 from ..utils.cancellation import WorkflowCancelled
 from ..utils.analysis_constants import NANOTEL_RECORDS_PER_CHUNK, FASTQ_LINES_PER_RECORD
@@ -201,11 +202,14 @@ class NanoTelProcessor(ProcessorBase):
 
             # Determine overall success
             failed_barcodes = [bc for bc, success in results_per_barcode.items() if not success]
-            overall_success = len(failed_barcodes) == 0
+            overall_success = any(results_per_barcode.values())
 
-            if not overall_success:
+            if failed_barcodes:
                 self.context.logger.warning(
-                    f"NanoTel failed for {len(failed_barcodes)} barcodes: {failed_barcodes}"
+                    f"NanoTel failed for {len(failed_barcodes)} barcodes: "
+                    f"{', '.join(failed_barcodes)}. "
+                    + ("Continuing mapping and reports for successful barcodes only."
+                       if overall_success else "No barcodes completed successfully.")
                 )
 
             # Create result
@@ -405,9 +409,44 @@ class NanoTelProcessor(ProcessorBase):
                 )
 
                 results[barcode] = False
+                # Keep partial exports out of recursive report discovery. The
+                # original inputs and detailed command logs stay in place.
+                self._isolate_failed_output(task)
+                self.mapping_sources = [source for source in self.mapping_sources
+                                        if source['barcode'] != barcode]
+                self.barcode_inputs = [source for source in self.barcode_inputs
+                                       if source['barcode'] != barcode]
                 self.context.logger.error(f"ERROR NanoTel failed for {barcode}: {str(e)}")
 
         return results
+
+    def _isolate_failed_output(self, task: Dict) -> None:
+        """Preserve failed exports outside results so reports cannot use them.
+
+        Full outputs have their own barcode folder; Summary outputs share a
+        directory and are identified by the exact barcode filename prefix.
+        Failure to isolate aborts rather than publishing partial data.
+        """
+        output = Path(task['output_dir'])
+        root = self.output_dir.resolve()
+        resolved = output.resolve()
+        if output.is_symlink() or (resolved != root and resolved.parent != root):
+            raise ValueError(f"Cannot isolate NanoTel output outside its results folder: {output}")
+        if not output.exists():
+            return
+        if resolved == root:
+            prefix = task['barcode'] + '_'
+            candidates = [path for path in output.iterdir() if path.name.startswith(prefix)]
+        else:
+            candidates = [output]
+        if not candidates:
+            return
+        failed_dir = self.context.path_manager.get_processing_dir_path() / 'failed_nanotel'
+        failed_dir.mkdir(parents=True, exist_ok=True)
+        destination = Path(tempfile.mkdtemp(prefix=task['barcode'] + '-', dir=failed_dir))
+        for path in candidates:
+            path.rename(destination / path.name)
+        self.context.logger.warning(f"Incomplete {task['barcode']} outputs preserved at: {destination}")
 
     def _last_command_duration(self) -> Optional[float]:
         """Return the most recent command duration, if the logger recorded one.

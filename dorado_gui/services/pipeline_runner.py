@@ -558,10 +558,13 @@ def _finish_pipeline_run(result, run_started_at: float, context, log) -> tuple[i
     """
     if result:
         elapsed_seconds = time.monotonic() - run_started_at
-        log("Pipeline finished successfully")
+        failed = context.barcode_manager.get_failed_barcodes('nanotel')
+        message = (f"Workflow completed with warnings: NanoTel failed for {', '.join(failed)}"
+                   if failed else "Workflow completed successfully")
+        log(message)
         log(f"Total run time: {elapsed_seconds:.1f}s")
         log(f"Results: {context.path_manager.get_results_dir_path()}")
-        return (0, "Workflow completed successfully")
+        return (0, message)
 
     log("PIPELINE FAILED")
     return (1, "Pipeline execution failed")
