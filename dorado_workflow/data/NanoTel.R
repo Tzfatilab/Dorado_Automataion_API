@@ -1492,9 +1492,6 @@ find_telo_position <- function(seq_length, subtelos, min_in_a_row = 3,
   start <- -1
   end <- -1
   in_a_row <- 0
-  # check also if there is the last were it is bigger.smaller
-  start_end_diff <- subtelos[1, "end_index"] - subtelos[1, "start_index"]
-
   # loop through subsequences
   # I need to change it to fit the case when last subseq is in range of [101:150]
   # and  the density is 36/122 < 0.3
@@ -1518,6 +1515,7 @@ find_telo_position <- function(seq_length, subtelos, min_in_a_row = 3,
     #' if more than MIN.IN.A.ROW subtelomeres were found and the overall score
     #' is high enough, return start index
     if (in_a_row >= min_in_a_row && score >= min_density_score) {
+      confirmed_end <- subt$end_index
       end_position <- i + 1
       break
     }
@@ -1568,9 +1566,10 @@ find_telo_position <- function(seq_length, subtelos, min_in_a_row = 3,
 
   }
 
-  if (start > end) {
-    end <- start + start_end_diff
-  }
+  # The forward pass already confirmed a qualifying run through this window.
+  # The backward search starts after that run; if it finds no later run, keep
+  # the confirmed end instead of falling back to a single window at the start.
+  end <- max(end, confirmed_end)
 
   return(IRanges(start = start, end = end))
 }

@@ -644,6 +644,7 @@
       node('td',interval?formatCount(interval[1]):'Unavailable',row);
     });
     node('p','Coordinates are 1-based inclusive on the NanoTel analyzed sequence.',info).className='note';
+    node('p','Telomere boundaries are estimated and refined independently for each detection method, so start and end positions can differ between methods.',info).className='note';
     let information;
     // Function: entry.
     // Inputs: label (displayed label); value (value to inspect or format)

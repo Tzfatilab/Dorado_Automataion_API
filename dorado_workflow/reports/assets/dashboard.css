@@ -407,7 +407,7 @@ button.km-info{border:0;padding:0;vertical-align:middle;cursor:pointer}button.km
 .table-export-controls [role=status]:empty,.graph-export-controls [role=status]:empty{display:none}
 
 .report-section-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:12px;grid-column:1/-1}
-.report-section-heading h2{margin:0;flex:1 1 auto}
+.report-section-heading h2,.report-section-heading h3{margin:0;flex:1 1 auto}
 .report-section-heading .graph-export-controls,.report-section-heading .table-export-controls,.histogram-heading .graph-export-controls,.reads-toolbar .table-export-controls{margin:0 0 0 auto!important;flex:0 0 auto}
 
 /* Compact, uniform blue-grey statistics table. */

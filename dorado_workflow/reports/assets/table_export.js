@@ -201,7 +201,7 @@
     if(statsHeading)statsHeading.appendChild(controls);
     else{
       const section=table.closest('section');
-      const heading=section?.querySelector('h2');
+      const heading=section?.querySelector('h2,h3');
       if(heading&&section.querySelectorAll('table').length===1){
         let row=heading.closest('.report-section-heading');
         if(!row){row=document.createElement('div');row.className='report-section-heading';heading.before(row);row.appendChild(heading);}
