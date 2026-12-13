@@ -7,6 +7,7 @@ from html import escape
 from collections import Counter
 from dorado_workflow.reports.shared.colors import motif_color
 from pathlib import Path
+from ..interactive.identities import read_label, serial_number
 from ..shared.filter_reasons import short_filter_reason, FILTER_REASON_JAVASCRIPT
 from dorado_workflow.reports.reads.density import read_track_data, READ_TRACK_SCRIPT, motif_display_label
 
@@ -45,12 +46,8 @@ def read_rows(barcode, include_unfiltered=False, plot_folder=None, include_track
         read = reads.get(record.get('read_id'))
         length = read.metrics.get('read_length') if read else None
         serial = read.metrics.get('read_number') if read else None
-        # Use saved numbers, never a page index that changes with filtering.
-        label = (f'Read {int(serial.value)}' if serial and serial.status == 'available'
-                 else record['original_id'].split()[0])
-        display = read.metrics.get('display_label') if read else None
-        if display and display.status == 'available':
-            label = display.value
+        # Assigned once for the complete barcode, independently of UI sorting.
+        label = read_label(read) if read else record['original_id'].split()[0]
         chromosomes, assignments = set(), set()
         if read and read.alignments.status == 'available':
             # Keep each chromosome paired with its own explicitly labeled end.
@@ -126,7 +123,8 @@ def read_rows(barcode, include_unfiltered=False, plot_folder=None, include_track
                          tvr_bp=measurement('tvr_bp'), overlap=measurement('repeat_overlap_bp'),
                          unassigned=measurement('repeat_unassigned_bp'), id=read.id if read else None,
                          header=read.original_id if read else record['original_id'],
-                         label=label, canonical_start=call_start('exact'), mismatch_start=call_start('mismatch'),
+                         label=label, source_serial=serial.value if serial and serial.status == 'available' else None,
+                         canonical_start=call_start('exact'), mismatch_start=call_start('mismatch'),
                          filtration_reason='-' if record['read_id'] in retained else short_filter_reason(measurement('filter_reason')),
                          filtration_reason_detail='-' if record['read_id'] in retained else measurement('filter_reason'),
                          telomere=record['length_bp'],
@@ -215,6 +213,12 @@ def read_populations(barcode):
         rows = read_rows(barcode)
         ids = {record['read_id'] for record in barcode.metrics['filtered_length_records'].value} if rows is not None else set()
         extras = read_rows(barcode, include_unfiltered=True, exclude_ids=ids)
+        # Original table order means report number order, not the source CSV's
+        # length-based sorting. User-selected sorts keep the assigned labels.
+        order = lambda row: serial_number(row['label'].removeprefix('Read ')) or float('inf')
+        if rows is not None:
+            rows.sort(key=order)
+        extras.sort(key=order)
         cached = (rows, extras)
         barcode._report_rows = cached
     return cached
@@ -268,20 +272,13 @@ def reads_section(barcode, results_root=None, show_completeness=True, summary_on
                 escape(row['id'], quote=True) + '">' + encoded + '</script>')
     payload = json.dumps(rows, ensure_ascii=True).replace('<', '\\u003c')
     extra_payload = json.dumps(extra_rows, ensure_ascii=True).replace('<', '\\u003c')
-    labels = {}
-    for read in barcode.reads:
-        serial = read.metrics.get('read_number')
-        if serial and serial.status == 'available':
-            labels[read.original_id] = f'Read {int(serial.value)}'
-    label_payload = json.dumps(labels, ensure_ascii=True).replace('<', '\\u003c')
-
     return ('<section class="read-browser" data-summary-only="'+str(summary_only).lower()+'">')+'''<div class="reads-toolbar">
 <h2><span class="number">8</span>Reads <small class="read-total"></small></h2>
 <div class="read-controls"><label>Search <input class="read-search" type="search" placeholder="Search reads..."></label><label>Show <select class="read-limit"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
 </div></div><p class="note">Post-filtered telomeric reads. Canonical/TVR percentages use unique matched bases within the TVR-inclusive telomere interval. Categories may overlap; they need not sum to 100%. Missing exports remain unavailable.</p>
 <div class="reads-scroll"><table class="reads-table"><thead><tr><th>Read number</th><th>Total read length (kb)</th><th>Telomere start (bp)</th><th>TVR%</th><th>Canonical telomere length (kb)</th><th>Telomere length including mismatch (kb)</th><th>Telomere length including TVRs (kb)</th><th>Canonical repeat (%)</th><th>Status</th><th>Filtration reason</th><th>Chromosome</th><th>TVR patterns</th></tr></thead><tbody></tbody></table></div>
 <p class="read-status" role="status"></p><nav class="read-pagination" aria-label="Read pages"></nav>
-<script type="application/json" class="read-data">''' + payload + '</script><script type="application/json" class="read-labels">' + label_payload + '</script><script type="application/json" class="read-details">' + extra_payload + '</script>' + ''.join(track_scripts) + '</section>'
+<script type="application/json" class="read-data">''' + payload + '</script><script type="application/json" class="read-details">' + extra_payload + '</script>' + ''.join(track_scripts) + '</section>'
 
 
 # Browser code is packaged separately but embedded for offline navigation.

@@ -47,15 +47,9 @@
     let rows=filteredRows;
     // Saved plots may include reads removed by final filtering. Keep these
     // detail-only records out of the filtered read table and its statistics.
-    const labelData = section.querySelector('.read-labels');
-    const savedLabels = labelData ? JSON.parse(labelData.textContent) : {};
-    const shortLabels = new Map();
-    Object.entries(savedLabels).forEach(([header,label]) => {
-      const key = header.split(/\s+/)[0];
-      shortLabels.set(key, shortLabels.has(key) && shortLabels.get(key) !== label ? null : label);
-    });
     const extraData = section.querySelector('.read-details');
     const detailRows = [...(rows || []), ...(extraData ? JSON.parse(extraData.textContent) : [])];
+    let nextReadNumber=detailRows.reduce((max,read)=>Math.max(max,Number(/^Read (\d+)$/.exec(read.label)?.[1])||0),0)+1;
     const censoredHeaders = new Set(), completeHeaders = new Set(), edgeRemoved = new Set();
     const knownHeaders = new Set(detailRows.flatMap(r => [r.header, r.header.split(/\s+/)[0]]));
     page.querySelectorAll('.histogram-figure').forEach(script => {
@@ -74,13 +68,14 @@
         (Array.isArray(trace.text) ? trace.text : []).forEach(text => {
           const match = /^Read: (.*?)<br>/.exec(text);
           if (match && /Edge filter: Removed/.test(text)) edgeRemoved.add(match[1]);
-          if (!match || knownHeaders.has(match[1])) return;
+          if (!match || knownHeaders.has(match[1]) || knownHeaders.has(match[1].split(/\s+/)[0])) return;
           knownHeaders.add(match[1]);
+          knownHeaders.add(match[1].split(/\s+/)[0]);
           // Function: value.
           // Inputs: pattern (statistic-heading matcher)
           // Outputs: Selected measurement or table value for the current row.
           const value = pattern => { const found = pattern.exec(text); return found ? Number(found[1].replaceAll(',', '')) : null; };
-          detailRows.push({id:'saved-'+encodeURIComponent(match[1]),header:match[1],label:savedLabels[match[1]] || shortLabels.get(match[1]) || 'Read '+match[1],
+          detailRows.push({id:'saved-'+encodeURIComponent(match[1]),header:match[1],label:'Read '+nextReadNumber++,
             length:value(/Read length: ([\d,]+) bp/),exact_length:value(/Telomere length \(exact\): ([\d,]+) bp/),
             plot_only:true,telomere:null,tvr_length:null,canonical:null,tvr:null,tvr_bp:null,overlap:null,unassigned:null,
             chromosomes:[],motifs:null,
@@ -395,7 +390,7 @@
         section.querySelector(':scope > p.note').textContent=scope+readTableNote+
           (rows.some(read=>read.plot_only)?' Rows marked Data unavailable are counted here, but their full table records were not exported. Any measurements shown come from saved plots; missing values are not included in summary statistics.':'');
       }
-      const filtered = rows.filter(r => (r.label+' '+r.header+' '+columnValues(r).join(' ')).toLowerCase().includes(search.value.toLowerCase()) && [...columnFilters].every(([index,filter])=>matchesColumnFilter(r,index,filter)));
+      const filtered = rows.filter(r => (r.label+' '+r.header+' '+(r.source_serial??'')+' '+columnValues(r).join(' ')).toLowerCase().includes(search.value.toLowerCase()) && [...columnFilters].every(([index,filter])=>matchesColumnFilter(r,index,filter)));
       page.dataset.lengthPopulation=populationSelect?.value||'filtered';
       // Charts use every matching row, independent of table pagination/sorting.
       page.readLengthSelection=search.value||columnFilters.size
@@ -438,7 +433,7 @@
           tr.title='Full read data unavailable. This read is listed in a saved plot; only exported measurements can be shown.';
         }
         const href = '#/barcode/' + page.id + '/read/' + r.id;
-        if (r.id && !summaryOnly) { const a = node('a',r.label,td); a.href = href; a.title = r.header; }
+        if (r.id && !summaryOnly) { const a = node('a',r.label,td); a.href = href; a.title = r.header+(r.source_serial!=null?'\nNanoTel source read number: '+r.source_serial:''); }
         else node('span',r.label,td);
         if(r.plot_only){
           const marker=node('span',' \u24d8',td);marker.className='read-missing-marker';
@@ -541,7 +536,7 @@
     // Inputs: None; uses the current report/browser state.
     // Outputs: Handles the UI action and updates the associated report controls.
     nextButton.onclick=()=>{if(next)location.hash='#/barcode/'+match[1]+'/read/'+next.id;};
-    // Keep the source read number independent of table sorting and plot rank.
+    // Keep the report read number independent of table sorting and plot rank.
     const summary=node('div','',detail); summary.className='read-summary-header';
     const identity=node('div','',summary); identity.className='read-summary-identity';
     node('h2',read.label.startsWith('Read ')?read.label:'Read: '+read.label,identity);
@@ -653,6 +648,7 @@
       if(!information)information=node('dl','',info);
       node('dt',label,information);node('dd',value,information);
     };
+    if(read.source_serial!=null)entry('NanoTel source read number',formatCount(read.source_serial));
     if(read.excluded) {
       entry('Exclusion reason',read.filter_reason);
       if(read.nanotel_filter_reason && read.nanotel_filter_reason!==read.filter_reason)

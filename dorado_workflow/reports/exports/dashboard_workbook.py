@@ -221,6 +221,7 @@ def build_dashboard_workbook(run, results_root=None, workbook=None, comparisons=
             """
             return v/100 if numeric(v) else MISSING
         columns = [('Read number', lambda r:r['label'], None), ('Read ID', lambda r:r['header'], None),
+            ('NanoTel source read number', lambda r:r.get('source_serial'), '#,##0'),
             ('Total read length (kb)', lambda r:kb(r['length']), '0.000'),
             ('Telomere start (bp)', lambda r:r.get('mismatch_start' if mismatch_requested is True else 'canonical_start'), '#,##0'),
             ('Filtration status', lambda r:r['filtration_status'], None),

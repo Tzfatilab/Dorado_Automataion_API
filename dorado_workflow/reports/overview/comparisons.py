@@ -8,6 +8,7 @@ from dorado_workflow.reports.barcode.repeats import motif_base_counts, compositi
 from dorado_workflow.reports.reads.density import tvr_enabled, mismatch_enabled, motif_display_label
 from ..shared.repeat_categories import tsq_pattern, tsq_enabled, variants_enabled, variant_panel_title
 from ..shared.mapping_labels import chromosome_end_label, chromosome_sort_key
+from ..interactive.identities import read_label
 
 
 def mismatch_composition(barcode):
@@ -113,13 +114,11 @@ def comparison_data(run):
                         # Align exported matches at the interval start in base pairs.
                         # This is a presentation axis, not inferred biological polarity.
                         span = interval.value['end'] - interval.value['start']
-                        serial = read.metrics.get('read_number')
-                        read_label = (f'Read {int(serial.value)}' if serial and serial.status == 'available'
-                                      else read.original_id.split()[0])
+                        label_for_read = read_label(read)
                         positions.append(dict(motif=label,
                             offset_bp=max(hit['start'],interval.value['start'])-interval.value['start'],
                             telomere_length_bp=span,
-                            start=hit['start']+1, end=hit['end'], read=read_label))
+                            start=hit['start']+1, end=hit['end'], read=label_for_read))
                 # Count each motif at most once per read; a multi-motif read may
                 # contribute to several motif percentages but only one stack class.
                 found = {hit["motif"] for hit in track.value["matches"]
@@ -140,9 +139,7 @@ def comparison_data(run):
                 key = (barcode.label, next(iter(chromosomes)))
                 groups[key].append(item["length_bp"])
                 # Retain molecule identity beside each value for read-level clicks.
-                serial = read.metrics.get('read_number')
-                label = (f'Read {int(serial.value)}' if serial and serial.status == 'available'
-                         else read.original_id.split()[0])
+                label = read_label(read)
                 observations[key].append(dict(read_id=read.id, barcode_id=barcode.id,
                     label=label, length_kb=item['length_bp']/1000))
         if rows and covered == len(rows):

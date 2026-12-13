@@ -583,17 +583,8 @@ class ResultImporter:
                         read.filtering = Fact(A.AVAILABLE, "present_in_filtered_output", evidence=[ev])
                     b.reads.append(read)
                 duplicates = {name for name, count in counts.items() if count > 1}
-                duplicate_ordinals, first_labels = {}, {}
                 for read in b.reads:
                     if read.original_id in duplicates:
-                        source_serial = read.metrics.get('read_number')
-                        base = first_labels.setdefault(read.original_id,
-                            f'Read {int(source_serial.value)}' if source_serial and source_serial.status == A.AVAILABLE
-                            else read.original_id.split()[0])
-                        occurrence = duplicate_ordinals.get(read.original_id, 0) + 1
-                        duplicate_ordinals[read.original_id] = occurrence
-                        read.metrics['display_label'] = Fact(A.AVAILABLE, f'{base}_{occurrence}',
-                            origin='presentation_aggregate', evidence=read.evidence.copy())
                         read.warnings.append("Duplicate source read ID; record retained separately using NanoTel Serial when available")
                 b.metrics["imported_read_records"] = Fact(A.AVAILABLE, len(b.reads), unit="records",
                     population=population, origin="presentation_aggregate", evidence=b.evidence.copy())
@@ -722,6 +713,9 @@ class ResultImporter:
         # Enforce model-wide ID/evidence/value invariants after every adapter has
         run.metrics["detected_chromosomes"] = detected_chromosomes(run)
         # contributed its sources, before handing the model to the renderer.
+        from .identities import assign_display_numbers
+        for barcode in run.barcodes:
+            assign_display_numbers(barcode)
         validate(run)
         run._track_store = self._track_store
         self._track_store = None  # The returned model owns its temporary tracks.

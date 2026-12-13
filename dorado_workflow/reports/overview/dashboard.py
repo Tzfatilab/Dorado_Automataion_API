@@ -17,6 +17,7 @@ from ..storage.layout import atomic_text, SAVED_REPORTS_MARKER
 import json
 from html import escape
 from dataclasses import asdict
+from ..interactive.identities import read_label
 from dorado_workflow.reports.interactive.importers import import_results
 from dorado_workflow.reports.overview.comparisons import comparison_figures, comparison_data
 from dorado_workflow.reports.barcode.dashboard import barcode_views, barcode_summary_section, ROUTER
@@ -93,9 +94,7 @@ def render_screen(run, results_root=None, summary_only=False, comparisons=None, 
         short_cutoffs[item['label'].replace('barcode', 'BC')] = cutoff / 1000 if cutoff is not None else None
         labels = {}
         for read in barcode.reads if barcode else []:
-            serial = read.metrics.get('read_number')
-            if serial and serial.status == 'available':
-                labels[read.id] = f'Read {int(serial.value)}'
+            labels[read.id] = read_label(read)
         customdata = [[item["id"], r.get("read_id"), labels.get(r.get('read_id'), 'Read number unavailable')] for r in records]
         # Each barcode is a separate trace. Plotly computes presentation
         # quartiles from these source lengths; jitter only separates markers
