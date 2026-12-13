@@ -214,10 +214,8 @@ process_barcode_mapping <- function(alignment_summary_path,
   safe_write_csv(diagnostic_counts, diagnostic_file)
 
   if (nrow(minimap_filtered) == 0) {
-    warning(
-      "No alignments passed filters for barcode: ", barcode_name,
-      ". Diagnostic counts saved to: ", diagnostic_file
-    )
+    log_message(paste0("No alignments passed filters for barcode: ", barcode_name,
+      ". Diagnostic counts saved to: ", diagnostic_file))
     return(list(mapped_data = data.frame(), filtered_ids = character()))
   }
 

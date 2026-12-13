@@ -27,6 +27,18 @@ process_barcode_multiple_bams <- function(barcode_configs_list, alignment_data =
   cat("DEBUG: ENTERING process_barcode_multiple_bams function\n")
   # All configs in the list should be for the same barcode
   barcode_name <- toupper(normalize_barcode_name(barcode_configs_list[[1]]$barcode_name))
+  # Only a genuinely empty detection population can skip mapping. Reads that
+  # were excluded by telomere filtering must still retain their mapping data.
+  source_preview <- safe_read_csv(barcode_configs_list[[1]]$filtered_nanotel_path,
+    n_max = 1L, col_types = readr::cols(.default = readr::col_character()))
+  if (!any(c("read_id", "sequence_ID") %in% names(source_preview))) {
+    stop("NanoTel summary has no read_id or sequence_ID column: ",
+         barcode_configs_list[[1]]$filtered_nanotel_path)
+  }
+  if (nrow(source_preview) == 0L) {
+    log_message(paste("Skipping mapping for", barcode_name, "- no detected telomeric reads."))
+    return(list(barcode=barcode_name, status="empty", read_count=0L))
+  }
   log_message(paste("Processing", length(barcode_configs_list), "BAM files for barcode:", barcode_name))
 
   # All BAM fragments for this barcode contribute to one output directory.
@@ -70,12 +82,14 @@ process_barcode_multiple_bams <- function(barcode_configs_list, alignment_data =
       )
 
       if (nrow(mapping_result$mapped_data) == 0) {
-        log_message(paste("No reads remain after mapping filters for BAM file", i, "of", barcode_name), "WARNING")
+        log_message(paste("No reads remain after mapping filters for BAM file", i, "of", barcode_name))
         next
       }
       if (length(mapping_result$filtered_ids) == 0) {
         all_mapped_data[[i]] <- mapping_result$mapped_data
-        log_message(paste("Mappings saved for all detected reads; no retained reads for methylation in", barcode_name), "WARNING")
+        if (isTRUE(config$run_modkit_pileup %||% FALSE)) {
+          log_message(paste("Mappings saved for all detected reads; no retained reads for methylation in", barcode_name), "WARNING")
+        }
         next
       }
 

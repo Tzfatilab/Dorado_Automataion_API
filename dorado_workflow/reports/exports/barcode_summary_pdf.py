@@ -6,6 +6,18 @@ from pathlib import Path
 import tempfile
 
 
+def validate_pdf_dependencies():
+    """Check PDF support before importing large report sources."""
+    from importlib import import_module
+    try:
+        import_module('reportlab.platypus')
+    except ImportError as exc:
+        raise RuntimeError(
+            'Barcode-summary PDF requires reportlab. In the Python environment '
+            'running Telomere Analyzer, run: python -m pip install "reportlab>=4,<5"'
+        ) from exc
+
+
 def write_barcode_summary_pdf(label, summary, destination, check_cancelled=None):
     """Reuse displayed Excel measurements; never reimport detailed read tracks."""
     from reportlab.lib import colors

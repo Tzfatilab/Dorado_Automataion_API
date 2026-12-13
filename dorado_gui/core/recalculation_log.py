@@ -30,14 +30,15 @@ class RecalculationLog:
         # Diagnostics must survive even if they interrupt a configuration/table dump.
         if important:
             self.table = False
-            match = re.search(r'Missing analysis values in (\d+) row\(s\) of (barcode\d+)_summary\.csv', line, re.I)
+            match = re.search(r'Missing analysis values in (\d+) row\(s\) of (barcode\d+)_summary\.csv(?::\s*(.*))?', line, re.I)
             if match:
                 count = int(match[1])
                 subject = '1 read has' if count == 1 else f'{count} reads have'
-                return f'WARNING: {match[2].lower()}: {subject} missing analysis values.'
+                details = f' {match[3]}' if match[3] else ''
+                return f'WARNING: {match[2].lower()}: {subject} missing analysis values.{details}'
             match = re.search(r'Empty NanoTel dataset: (barcode\d+)_summary\.csv', line, re.I)
             if match:
-                return f'WARNING: {match[1].lower()}: no telomeric reads to filter.'
+                return f'WARNING: {match[1].lower()}: no detected telomeric reads; filtering and mapping skipped.'
             return line
         if self.json_depth or line == '{':
             # Ignore braces inside quoted JSON strings, including escaped quotes.
@@ -110,6 +111,7 @@ class RecalculationLog:
             r'(?:Summary statistics|Analysis report|Mapping report|Complete pipeline report) saved to:|'
             r'(?:OK\s+)?(?:NanoTel|Mapping) batch analysis completed|Batch processing complete|Processed \d+ barcodes|'
             r'Skipping (?:NanoTel|mapping|methylation) analysis|Output directories initialized|KM disabled for (?:reanalysis|recalculation|re-filtering)|'
+            r'Skipping mapping for .*no detected telomeric reads|No reads remain after mapping filters for BAM file|No alignments passed filters for barcode:|'
             r'Post-analysis(?:$| steps:|: restoring)|Running post-analysis pipeline|'
             r'(?:OK\s+)?(?:.*NanoTel analysis completed successfully|Analysis completed successfully)|'
             r'Mapping filter mode:)', line, re.I):

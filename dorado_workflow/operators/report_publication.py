@@ -32,6 +32,9 @@ def publish_run_report(results, nanotel_directory, progress=None, check_cancelle
     def progress(message):
         check_cancelled()
         report_progress(message)
+    from dorado_workflow.reports.exports.barcode_summary_pdf import validate_pdf_dependencies
+    check_cancelled()
+    validate_pdf_dependencies()
     started = perf_counter()
     progress("Dashboard: discovering saved report sources")
     organize_barcode_reports(nanotel_directory)

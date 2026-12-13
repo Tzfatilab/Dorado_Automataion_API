@@ -307,6 +307,9 @@ def write_dashboard_workbook(run, destination, results_root=None, comparisons=No
     destination = Path(destination)
     progress = progress or (lambda message: None)
     check_cancelled = check_cancelled or (lambda: None)
+    from .barcode_summary_pdf import validate_pdf_dependencies
+    check_cancelled()
+    validate_pdf_dependencies()
     wb = Workbook(write_only=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix('.tmp.xlsx')
@@ -317,11 +320,11 @@ def write_dashboard_workbook(run, destination, results_root=None, comparisons=No
         with temporary.open('w+b') as stream:
             save_cancellable(wb, stream, check_cancelled)
         check_cancelled()
+        os.replace(temporary, destination)
         progress('PDF: saving barcode summary')
         from .barcode_summary_pdf import write_barcode_summary_pdf
         write_barcode_summary_pdf(run.label, wb._barcode_summary,
                                  destination.with_name('barcode_summary.pdf'), check_cancelled)
-        os.replace(temporary, destination)
     finally:
         from .workbook_io import close_streaming_workbook
         close_streaming_workbook(wb)

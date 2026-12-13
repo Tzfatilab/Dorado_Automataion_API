@@ -113,13 +113,16 @@ process_nanotel_barcode <- function(nanotel_csv_path,
   }
 
   if (nrow(filtered_data) == 0) {
-    warning("No reads passed filters for barcode: ", barcode)
+    # Empty source tables were already reported during validation. A nonempty
+    # source with zero passing reads is a different, valid filtering outcome.
+    if (original_count > 0L) log_message(paste("No reads passed filters for barcode:", barcode), "WARNING")
     filtered_data$running_median <- numeric(0)
     filtered_data$seqLen_runningMED <- numeric(0)
     filtered_data$barcode <- character(0)
     attr(filtered_data, "filter_audit") <- nanotel_filter_audit(nanotel_data, filtered_data,
       density_threshold, max_telomere_start, max_edge_distance, min_read_length)
     filtered_data$.report_audit_row <- NULL
+    log_message(paste("Final filtering complete:", original_count, "-> 0 reads for", barcode))
     return(filtered_data)
   }
 
@@ -403,9 +406,19 @@ validate_nanotel_data <- function(data, file_path) {
   missing_rows <- sum(!complete.cases(data[, required_columns, drop = FALSE]))
   if (missing_rows > 0) {
     # Keep established NA filtering/summary behavior, but make exclusions visible.
-    log_message(paste("Missing analysis values in", missing_rows, "row(s) of",
-                      basename(file_path), "- existing NA filtering applies; source CSV is retained"),
-                "WARNING")
+    indices <- which(!complete.cases(data[, required_columns, drop = FALSE]))
+    details <- vapply(head(indices, 5L), function(i) {
+      id_column <- if ("sequence_ID" %in% names(data)) "sequence_ID" else "read_id"
+      identifier <- sub("[[:space:]].*$", "", as.character(data[[id_column]][i]))
+      serial <- if ("Serial" %in% names(data)) data$Serial[i] else NA
+      label <- if (!is.na(serial)) paste("NanoTel Serial", serial) else paste("CSV row", i + 1L)
+      if (!is.na(identifier) && nzchar(identifier)) label <- paste0(label, " (", identifier, ")")
+      fields <- required_columns[vapply(required_columns, function(column) is.na(data[[column]][i]), logical(1))]
+      paste0(label, ": ", paste(fields, collapse = ", "))
+    }, character(1))
+    if (missing_rows > 5L) details <- c(details, paste(missing_rows - 5L, "additional reads; see source CSV"))
+    log_message(paste0("Missing analysis values in ", missing_rows, " row(s) of ",
+                      basename(file_path), ": ", paste(details, collapse = "; ")), "WARNING")
   }
 
   # Check for reasonable data ranges

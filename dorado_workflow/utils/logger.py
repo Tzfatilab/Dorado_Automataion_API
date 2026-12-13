@@ -236,16 +236,17 @@ class WorkflowLogger:
         self.logger.warning(message)
 
 
-    def error(self, message: str) -> None:
+    def error(self, message: str, gui_visible: bool = True) -> None:
         """Log error message.
 
         Args:
             message: str; message to display or log.
+            gui_visible: Forward to the GUI; False keeps details in the run log.
 
         Returns:
             None.
         """
-        self.logger.error(message)
+        self.logger.error(message, extra={"gui_visible": gui_visible})
 
 
     def critical(self, message: str) -> None:

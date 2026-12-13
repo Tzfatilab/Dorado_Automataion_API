@@ -808,6 +808,7 @@ class ExecutionLogSection:
         lower_line = re.sub(r'\bfailed:\s*0\b', '', lower_line)
         is_failure = (
             " failed" in lower_line
+            or "could not be completed" in lower_line
             or line.startswith("Required tool not found:")
             or line.startswith("Missing tools:")
             or " requires samtools or" in lower_line

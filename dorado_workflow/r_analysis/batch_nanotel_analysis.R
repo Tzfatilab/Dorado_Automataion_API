@@ -151,14 +151,20 @@ generate_nanotel_report <- function(processed_data, summary_stats, output_file, 
   )
 
   # Add individual barcode information
+  report_mean <- function(values, digits) {
+    # Empty CSVs may infer character columns. Missing measurements have no
+    # mean; do not call mean() or turn them into scientific zero values.
+    if (!length(values) || all(is.na(values))) return("Unavailable")
+    round(mean(values, na.rm = TRUE), digits)
+  }
   for (barcode in names(processed_data)) {
     data <- processed_data[[barcode]]
     report_lines <- c(report_lines,
                       paste("  ", toupper(barcode), ":"),
                       paste("    Reads:", nrow(data)),
-                      paste("    Mean telomere length:", round(mean(data$Telomere_length_mismatch, na.rm = TRUE), 1), "bp"),
-                      paste("    Mean read length:", round(mean(data$sequence_length, na.rm = TRUE), 1), "bp"),
-                      paste("    Mean density:", round(mean(data$telo_density_mismatch, na.rm = TRUE), 3)),
+                      paste("    Mean telomere length:", report_mean(data$Telomere_length_mismatch, 1), "bp"),
+                      paste("    Mean read length:", report_mean(data$sequence_length, 1), "bp"),
+                      paste("    Mean density:", report_mean(data$telo_density_mismatch, 3)),
                       ""
     )
   }

@@ -86,6 +86,12 @@ class RAnalyzer(ProcessorBase):
 
         # Validate NanoTel filtration prerequisites (needs summary.csv files)
         if run_filtration:
+            from ..reports.exports.barcode_summary_pdf import validate_pdf_dependencies
+            try:
+                validate_pdf_dependencies()
+            except RuntimeError as exc:
+                self.context.logger.error(str(exc))
+                return False
             if not self._validate_nanotel_summaries():
                 return False
 
