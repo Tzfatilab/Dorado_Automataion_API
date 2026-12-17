@@ -4,7 +4,7 @@ from html import escape
 from statistics import mean, median, quantiles
 import re
 from dorado_workflow.reports.shared.colors import motif_color
-from dorado_workflow.reports.barcode.repeats import motif_base_counts, composition_section
+from dorado_workflow.reports.barcode.repeats import composition_section, visible_position_motifs, select_whole_tvr_hits
 from dorado_workflow.reports.reads.density import tvr_enabled, mismatch_enabled, motif_display_label
 from ..shared.repeat_categories import tsq_pattern, tsq_enabled, variants_enabled, variant_panel_title
 from ..shared.mapping_labels import chromosome_end_label, chromosome_sort_key
@@ -44,13 +44,45 @@ def mismatch_composition(barcode):
                 method='mismatch')
 
 
+class _PositionCollector:
+    """Keep sparse match details, switching to bounded 100 bp bins for dense data."""
+
+    def __init__(self):
+        self.positions = []
+        self.bins = None
+
+    def _add_bin(self, position):
+        key = (position['motif'], position['offset_bp'] // 100)
+        if key not in self.bins:
+            self.bins[key] = dict(motif=key[0], offset_bp=key[1] * 100,
+                                 telomere_length_bp=position['telomere_length_bp'], count=0)
+        cell = self.bins[key]
+        cell['count'] += 1
+        cell['telomere_length_bp'] = max(cell['telomere_length_bp'], position['telomere_length_bp'])
+
+    def add(self, position):
+        if self.bins is not None:
+            self._add_bin(position)
+            return
+        self.positions.append(position)
+        if len(self.positions) > 20000:
+            self.bins = {}
+            for item in self.positions:
+                self._add_bin(item)
+            self.positions.clear()
+
+    def records(self):
+        return self.positions if self.bins is None else list(self.bins.values())
+
+
 def comparison_data(run):
     """Build TVR summaries and chromosome length groups from exported reads.
 
-    TVR matches must overlap the exported TVR-inclusive telomere call.
-    Boundary-crossing matches count once; position markers clip to the call.
-    Read prevalence counts each motif once per read. The composition chart instead
-    counts individual exported matches, retaining overlaps and source motif roles.
+    TVR matches must be complete inside the exported interval and pass motif
+    overlap priority. Read prevalence counts each motif once per read; composition
+    counts each base once. Full-export positions are collected independently of
+    compact summaries. Exact canonical matches provide comparison context; variants
+    must cover at least 1% of bases. Dense positions are accumulated in 100 bp bins.
     Chromosome ends retain explicit paired annotations. Human/Mouse reference
     Head/Tail labels display as p/q; ambiguous end assignments remain excluded.
     When only one-mismatch analysis was requested, a separate mismatch summary
@@ -62,6 +94,8 @@ def comparison_data(run):
     Returns:
         TVR/mismatch composition, chromosome cells, omitted barcodes and panel mode.
     """
+    from ..interactive.repeat_summary import summarize_tracks
+
     composition, groups, omitted = [], defaultdict(list), []
     mismatch_mode = tvr_enabled(run.settings) is False and tsq_enabled(run.settings) is not True and mismatch_enabled(run.settings) is True
     mismatch_rows, mismatch_omitted = [], []
@@ -88,45 +122,15 @@ def comparison_data(run):
             if read is None:
                 continue
             compact = read.metrics.get('repeat_summary')
-            if not mismatch_mode and compact and compact.status == 'available':
-                summary = compact.value
-                covered += 1
-                base_counts.update(summary['base_counts'])
-                match_counts.update(summary['match_counts'])
-                with_tvr += bool(set(summary['tvr_motifs']) - {tsq_pattern(run.settings)})
-                motifs.update(set(summary['tvr_motifs']) - {tsq_pattern(run.settings)})
-            track = read.tracks.get("motifs")
-            interval = read.calls.get("tvr_inclusive", {}).get("interval")
-            if (not (compact and compact.status == 'available') and not mismatch_mode and track and interval and track.status == "available" and interval.status == "available"
-                    and "tvr_inclusive" in track.value["methods"]):
-                covered += 1
-                base_counts.update(motif_base_counts(interval.value['start'], interval.value['end'],
-                    ((motif_display_label(hit), hit['start'], hit['end'])
-                     for hit in track.value['matches'] if hit['method'] == 'tvr_inclusive')))
-                # Count source hits, not covered bases. Only the TVR-inclusive
-                # method enters this denominator, avoiding duplicate methods.
-                for hit in track.value["matches"]:
-                    if (hit["method"] == "tvr_inclusive"
-                            and hit["end"] > interval.value["start"]
-                            and hit["start"] < interval.value["end"]):
-                        label = motif_display_label(hit)
-                        match_counts[label] += 1
-                        # Align exported matches at the interval start in base pairs.
-                        # This is a presentation axis, not inferred biological polarity.
-                        span = interval.value['end'] - interval.value['start']
-                        label_for_read = read_label(read)
-                        positions.append(dict(motif=label,
-                            offset_bp=max(hit['start'],interval.value['start'])-interval.value['start'],
-                            telomere_length_bp=span,
-                            start=hit['start']+1, end=hit['end'], read=label_for_read))
-                # Count each motif at most once per read; a multi-motif read may
-                # contribute to several motif percentages but only one stack class.
-                found = {hit["motif"] for hit in track.value["matches"]
-                         if hit["method"] == "tvr_inclusive" and hit["role"] == "tvr" and hit["motif"] != tsq_pattern(run.settings)
-                         and hit["end"] > interval.value["start"]
-                         and hit["start"] < interval.value["end"]}
-                with_tvr += bool(found)
-                motifs.update(found)
+            if not mismatch_mode:
+                summary = compact.value if compact and compact.status == 'available' else summarize_tracks(read)
+                if summary is not None:
+                    covered += 1
+                    base_counts.update(summary['base_counts'])
+                    match_counts.update(summary['match_counts'])
+                    found = set(summary['tvr_motifs']) - {tsq_pattern(run.settings)}
+                    with_tvr += bool(found)
+                    motifs.update(found)
             if read.alignments.status != "available":
                 continue
             organism = run.organism.value if run.organism.status == 'available' else None
@@ -143,8 +147,37 @@ def comparison_data(run):
                 observations[key].append(dict(read_id=read.id, barcode_id=barcode.id,
                     label=label, length_kb=item['length_bp']/1000))
         if rows and covered == len(rows):
-            composition.append(dict(barcode=barcode.label, total=len(rows), with_tvr=with_tvr,
-                                    without_tvr=len(rows)-with_tvr, motifs=dict(motifs), match_counts=dict(match_counts), base_counts=dict(base_counts), positions=positions))
+            entry = dict(barcode=barcode.label, total=len(rows), with_tvr=with_tvr,
+                         without_tvr=len(rows)-with_tvr, motifs=dict(motifs),
+                         match_counts=dict(match_counts), base_counts=dict(base_counts), positions=positions)
+            visible = visible_position_motifs(entry)
+            # Compact counts do not replace Full-mode coordinates. Collect
+            # positions independently, including exact canonical comparison context.
+            collector = _PositionCollector()
+            if visible:
+                for item in rows:
+                    read = by_id[item['read_id']]
+                    track = read.tracks.get('motifs')
+                    interval = read.calls.get('tvr_inclusive', {}).get('interval')
+                    if (not track or track.status != 'available' or not interval
+                            or interval.status != 'available' or 'tvr_inclusive' not in track.value['methods']):
+                        continue
+                    start, end = interval.value['start'], interval.value['end']
+                    hits = [h for h in track.value['matches'] if h['method'] == 'tvr_inclusive'
+                            and h['end'] > start and h['start'] < end]
+                    label_for_read = read_label(read)
+                    for hit in select_whole_tvr_hits(start, end, hits, tsq_pattern(run.settings)):
+                        label = motif_display_label(hit)
+                        canonical = (hit['role'] == 'canonical'
+                                     and hit.get('matched_sequence') == hit['motif']
+                                     and hit['end'] - hit['start'] == len(hit['motif'])
+                                     and hit['start'] >= start and hit['end'] <= end)
+                        if (hit['role'] == 'tvr' or canonical) and label in visible:
+                            collector.add(dict(motif=label, offset_bp=hit['start']-start,
+                                telomere_length_bp=end-start, start=hit['start']+1,
+                                end=hit['end'], read=label_for_read))
+            entry['positions'] = collector.records()
+            composition.append(entry)
         else:
             omitted.append(barcode.label)
     # Presentation quartiles use linear interpolation (inclusive/type 7).

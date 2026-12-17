@@ -16,6 +16,7 @@ import tempfile
 from .base import ProcessorBase, ProcessorResult, WorkflowContext
 from ..utils.cancellation import WorkflowCancelled
 from ..utils.analysis_constants import NANOTEL_RECORDS_PER_CHUNK, FASTQ_LINES_PER_RECORD
+from ..utils.analysis_validation import tvr_pattern_warnings
 from ..utils.shell_commands import format_command
 from dorado_workflow.reports.exports.kaplan_meier import write_km_run_statistics
 from dorado_workflow.reports.shared.organism import km_requested
@@ -140,6 +141,15 @@ class NanoTelProcessor(ProcessorBase):
             return result
 
         try:
+            # Emit advisory notices once per run, rather than once per barcode.
+            # This never removes a selected motif or blocks analysis.
+            settings = self.context.config_manager.get_nanotel_params()
+            for notice in tvr_pattern_warnings(
+                settings.get('tvr_patterns', []),
+                settings.get('telomere_pattern', 'CCCTAA'),
+                settings.get('tsq1_pattern') or 'AACCGC',
+            ):
+                self.context.logger.warning(notice)
             # Persist detection settings before processing starts. Both GUI and
             # CLI runs can resume after NanoTel without reselecting TVR/mismatch.
             snapshot = self.context.path_manager.get_reports_dir_path() / "nanotel_source_settings.json"

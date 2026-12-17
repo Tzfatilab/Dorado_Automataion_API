@@ -177,7 +177,7 @@
       ...(!noTvr?[column('tvr_patterns','TVR patterns',value=>Array.isArray(value)?value.join(', '):'Unavailable')]:[])];
     tableHead.replaceChildren(...columns.map(c=>{const th=node('th',c.title);th.dataset.columnKey=c.key;return th;}));
     const readTableNote =
-      (noTvr&&!withTsq?'Canonical repeat % is the exported canonical repeat density within the canonical telomere call. ':'Canonical repeat % is the source-exported unique canonical base coverage within the combined variant-inclusive telomere interval. ')+
+      (noTvr&&!withTsq?'Canonical repeat % is the exported canonical repeat density within the canonical telomere call. ':'Canonical repeat % uses the same exclusive base partition as TVR% and the composition chart: canonical and TSQ first; a longer TVR takes priority only in at least two consecutive copies. ')+
       'Telomere start is 1-based and uses the '+(withMismatch?'mismatch-inclusive':'canonical')+' call. All reads shows included and excluded telomeric reads together, with their status and saved filtration reasons.';
     const columnKeys=columns.map(c=>c.key);
     const exportHeaders=[...section.querySelectorAll('.reads-table thead th')].map(th=>th.textContent.replace(/\s*[▾↕]$/,'').trim());
@@ -250,13 +250,14 @@
       const value=c.exportValue(read[c.key]);
       return typeof value==='number'&&Number.isFinite(value)?value:null;
     };
-    // Chromosome choices represent individual assignments, not the displayed
-    // comma-joined combination. Other categorical columns keep exact-cell matching.
+    // Array-valued columns filter individual members, not comma-joined cells.
+    // Other categorical columns keep exact-cell matching.
     const columnFilterValues=(read,index)=>{
-      if(columns[index].key!=='chromosomes')return [columnValues(read)[index]];
-      const values=(Array.isArray(read.chromosomes)?read.chromosomes:[])
-        .map(value=>String(value).trim()).filter(Boolean);
-      return values.length?[...new Set(values)]:['Unavailable'];
+      const key=columns[index].key;
+      if(key!=='chromosomes'&&key!=='tvr_patterns')return [columnValues(read)[index]];
+      if(!Array.isArray(read[key]))return ['Unavailable'];
+      const values=read[key].map(value=>String(value).trim()).filter(Boolean);
+      return values.length?[...new Set(values)]:[key==='tvr_patterns'?'No TVRs':'Unavailable'];
     };
     // Function: matchesColumnFilter.
     // Inputs: read (embedded read record); index (zero-based index); filter (selected
@@ -333,6 +334,7 @@
         if (isStatus) searchInput.hidden=true;
         const actions=node('div','',menu),list=node('div','',menu);list.className='read-filter-values';
         if(columnKeys[index]==='chromosomes')node('p','Matches any selected chromosome, including reads with additional mappings.',menu).className='note';
+        if(columnKeys[index]==='tvr_patterns')node('p','Matches any selected TVR, including reads with additional TVRs.',menu).className='note';
         // Function: draw.
         // Inputs: None; uses the current report/browser state.
         // Outputs: Rebuilds the visible filter choices from the current search text.
@@ -562,7 +564,7 @@
       if(note)node('p',note,content);
     }
     // The TVR-inclusive call provides the interval used for TVR coverage.
-    // Use exported covered bases rather than multiplying rounded percentages.
+    // Use exclusive covered bases rather than multiplying rounded percentages.
     const tvrBases=read.tvr_bp;
     // Function: bp.
     // Inputs: value (value to inspect or format)
@@ -600,7 +602,7 @@
       summaryCard('Telomere length with TSQ',read.tsq_length==null?'Unavailable':kb(read.tsq_length)+' kb','Independent canonical + TSQ call','read-summary-pink');
       summaryCard('TSQ content',pct(read.tsq),bp(read.tsq_bp)+' - Share of combined telomere interval','read-summary-blue');
     }
-    summaryCard('Canonical content',pct(read.canonical),'Share matching the standard repeat','read-summary-green');
+    summaryCard('Canonical content',pct(read.canonical),'Canonical bases after resolving motif overlaps','read-summary-green');
     }
     // Keep separate assignments separate rather than invent chromosome-arm pairs.
     if (Array.isArray(read.chromosomes) && read.chromosomes.length) {
@@ -672,7 +674,7 @@
 
     const measurementNote = noTvr && !withTsq
       ? 'Lengths and repeat densities use the exported canonical repeat calls. Canonical and mismatch densities use their respective telomere intervals. No TVR patterns were selected for this run.'
-      : 'Lengths use exported post-filtered telomere records and source read lengths. Repeat percentages use the source-exported combined variant-inclusive interval, which may differ from the filtered telomere length above. Overlapping categories are reported explicitly. Unavailable values are not inferred.';
+      : 'Lengths use exported post-filtered telomere records and source read lengths. Repeat percentages use the combined variant-inclusive interval, which may differ from the filtered telomere length above. Only complete TVR matches are retained; a higher-priority overlap rejects the whole TVR hit. Each base is assigned once. Canonical and TSQ take priority unless a longer TVR has at least two consecutive copies. Unavailable values are not inferred.';
     node('p',read.plot_only ? 'Lengths shown here come from the saved pre-final-filter plot. This read is not added to the filtered table or summary statistics.' : measurementNote,detail).className='note';
     if(withTsq)node('p','TSQ% and TVR% use the same combined telomere interval. TSQ-covered bases are excluded from TVR% to avoid double counting. TSQ and TVR lengths use independent canonical-inclusive calls.',detail).className='note';
     if (!noTvr && read.tvr == null && !read.plot_only) {

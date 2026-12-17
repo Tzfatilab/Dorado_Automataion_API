@@ -17,30 +17,57 @@ window.reportBarcodeShortColors=(figure,cutoffForTrace=trace=>{
 
 // Hollow read points with an explicit median and interquartile interval.
 // Only presentation changes: observations and read-link identities stay intact.
-window.reportBarcodeDistributionStyle=figure=>{
+window.reportBarcodeDistributionStyle=(figure,graphWidth=figure.layout.width)=>{
   figure.data=figure.data.filter(t=>!t.meta?.barcodeDistributionLegend);
   const groups=figure.data.filter(t=>['box','violin'].includes(t.type)||t.meta?.barcodeDistribution);
   const layout=figure.layout;
+  // Reserve room for the statistics labels to the left of the plotting area.
+  layout.margin={...layout.margin,l:Math.max(180,layout.margin?.l||0)};
   layout.showlegend=groups.length>0;
   layout.shapes=(layout.shapes||[]).filter(s=>!String(s.name||'').startsWith('barcode-distribution-summary:'));
   if(!groups.length)return figure;
+  // One/few barcodes must not stretch a cloud of reads across the whole screen.
+  // Cap the initial per-group footprint in pixels, retaining normal spacing in
+  // multi-barcode views and the same scale for the summary bars.
+  const plotWidth=Math.max(1,(graphWidth||1000)-(layout.margin?.l||0)-(layout.margin?.r||0));
+  const groupWidth=Math.min(.85,240*groups.length/plotWidth),summaryScale=groupWidth/.85;
   const quantile=(values,p)=>{const index=(values.length-1)*p,low=Math.floor(index);return values[low]+(index-low)*((values[low+1]??values[low])-values[low]);};
+  // Overview barcode summaries use the same median as their black center bar.
+  // Recompute from observations, including when upgrading older saved charts.
+  const statisticLabels=(layout.annotations||[]).find(a=>a.name==='group-statistics-labels');
+  let medianRow=-1,keepRows=null;
+  if(statisticLabels){
+    const headings=String(statisticLabels.text).split('<br>');
+    const existingMedian=headings.findIndex(text=>/^Median\b/.test(text));
+    const oldMean=headings.findIndex(text=>/^Mean\b/.test(text));
+    keepRows=headings.map((_,i)=>i).filter(i=>!(existingMedian>=0&&i===oldMean));
+    const labels=keepRows.map(i=>i===oldMean?'Median (kb)':headings[i]);
+    medianRow=labels.findIndex(text=>/^Median\b/.test(text));
+    statisticLabels.text=labels.join('<br>');
+  }
   groups.forEach((trace,index)=>{
-    Object.assign(trace,{type:'violin',points:'all',pointpos:0,jitter:.8,width:.85,
+    Object.assign(trace,{type:'violin',points:'all',pointpos:0,jitter:.8,width:groupWidth,
       fillcolor:'rgba(0,0,0,0)',line:{color:'rgba(0,0,0,0)',width:0},
       box:{visible:false},meanline:{visible:false},opacity:1,showlegend:false,
       marker:{color:'#ffffff',size:7,opacity:1,line:{color:'#299b37',width:1}}});
     const values=(trace.y||[]).filter(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0).slice().sort((a,b)=>a-b);
-    if(values.length<2)return;
+    if(!values.length)return;
     const q1=quantile(values,.25),median=quantile(values,.5),q3=quantile(values,.75);
+    const annotation=(layout.annotations||[]).find(a=>a.name==='group-statistics'&&
+      (a.x===trace.name||typeof a.x==='number'&&a.x===index));
+    if(annotation&&medianRow>=0){
+      const source=String(annotation.text).split('<br>'),lines=keepRows.map(i=>source[i]);
+      lines[medianRow]=median.toFixed(2);annotation.text=lines.join('<br>');
+    }
+    if(values.length<2)return;
     const id=trace.customdata?.[0]?.[0]||trace.name;
     const segment=(part,x0,x1,y0,y1)=>layout.shapes.push({
       name:'barcode-distribution-summary:'+id+':'+part,type:'line',xref:'x',yref:'y',
       x0,x1,y0,y1,line:{color:'#111111',width:3},layer:'above'});
     segment('iqr',index,index,q1,q3);
-    segment('q1',index-.16,index+.16,q1,q1);
-    segment('q3',index-.16,index+.16,q3,q3);
-    segment('median',index-.3,index+.3,median,median);
+    segment('q1',index-.16*summaryScale,index+.16*summaryScale,q1,q1);
+    segment('q3',index-.16*summaryScale,index+.16*summaryScale,q3,q3);
+    segment('median',index-.3*summaryScale,index+.3*summaryScale,median,median);
   });
   layout.xaxis={...layout.xaxis,showgrid:false,showline:true,linecolor:'#111111',linewidth:2,
     ticks:'outside',tickcolor:'#111111',tickwidth:2,zeroline:false};
@@ -149,7 +176,7 @@ window.reportBarcodeScaleUI=(section,graph)=>{
       const index=typeof a.x==='number'?Math.round(a.x):names.indexOf(a.x);
       a.x=names[index];
     }
-    const figure=window.reportBarcodeDistributionStyle({data,layout});
+    const figure=window.reportBarcodeDistributionStyle({data,layout},graph.clientWidth);
     await Plotly.react(graph,figure.data,figure.layout,{responsive:true,displaylogo:false,modeBarButtonsToRemove:['select2d','lasso2d']});
     await Plotly.Plots.resize(graph);
     refresh();

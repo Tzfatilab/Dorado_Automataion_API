@@ -25,6 +25,37 @@ def validate_tvr_patterns(patterns, canonical=None):
                              + ', '.join(repeated) + '. They are already analyzed as canonical repeats.')
 
 
+
+def tvr_pattern_warnings(patterns, canonical, tsq=None):
+    """Warn about TVRs made solely of multiple protected repeats; keep input intact.
+
+    Check both strands and cyclic phases, as repeat matching does. A single
+    protected repeat is not included here (TSQ itself is a valid selection).
+    """
+    if isinstance(patterns, str):
+        patterns = parse_tvr_patterns(patterns)
+    notices = []
+    for label, value in [('canonical', canonical), ('TSQ', tsq)]:
+        motif = str(value or '').upper()
+        if not motif or any(base not in 'ACGT' for base in motif):
+            continue
+        reverse = motif.translate(str.maketrans('ACGT', 'TGCA'))[::-1]
+        phases = {strand[i:] + strand[:i]
+                  for strand in (motif, reverse) for i in range(len(motif))}
+        redundant = sorted({str(pattern).upper() for pattern in (patterns or [])
+                            if len(str(pattern)) >= 2 * len(motif)
+                            and len(str(pattern)) % len(motif) == 0
+                            and any(str(pattern).upper() == phase * (len(str(pattern)) // len(motif))
+                                    for phase in phases)})
+        if redundant:
+            notices.append(
+                f"TVR motifs {', '.join(redundant)} consist only of repeated {label} motifs. "
+                "They may classify canonical or TSQ bases as TVR under the tandem-priority rule. "
+                "The selected motifs are unchanged; analysis will continue."
+            )
+    return notices
+
+
 def validate_nanotel_settings(settings):
     """Reject nonfinite/out-of-range supplied values; absent settings keep defaults.
 

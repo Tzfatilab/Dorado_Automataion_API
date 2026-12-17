@@ -35,6 +35,67 @@ window.reportObservedMotifs = data => {
   data.observedMotifLabels = true;
   return data;
 };
+// Shared local priority. Canonical/TSQ are protected; another exact TVR only
+// competes with them by motif length inside a tandem array of >=2 copies.
+window.motifDisplayPriority = motif => [
+  motif.role==='canonical'&&motif.label.endsWith(' (canonical)')?3:
+    motif.role==='tvr'&&motif.label==='TSQ'?2:motif.role==='tvr'?1:0,
+  (motif.searched_motif || motif.label.match(/^[ACGT]+/)?.[0] || '').length,
+  motif.repeat_tandem===true
+];
+window.compareMotifDisplayPriority = (a,b) => {
+  const pa=window.motifDisplayPriority(a),pb=window.motifDisplayPriority(b);
+  const band=p=>p[0]>=2||p[2]?2:p[0]>0?1:0;
+  return band(pa)-band(pb) || pa[1]-pb[1] || pa[0]-pb[0];
+};
+
+window.selectWholeTvrMatches = (motifs, interval, sequence) => {
+  if(!Array.isArray(motifs)||!interval)return motifs;
+  const [start,end]=interval;
+  if(!(end>start))return motifs;
+  const starts=new Map();
+  const expected=motif=>motif.searched_motif||motif.label;
+  const complete=(motif,a,b)=>/^[ACGTRYSWKMBDHVN]+$/.test(expected(motif))
+    &&(motif.label===expected(motif)||motif.label==='TSQ')
+    &&a>=start&&b<=end&&b-a===expected(motif).length
+    &&(typeof sequence!=='string'||sequence.slice(a,b)===expected(motif));
+  for(const motif of motifs){
+    if(motif.role!=='tvr'||motif.label==='TSQ')continue;
+    const key=expected(motif);if(!starts.has(key))starts.set(key,new Set());
+    for(const [a,b] of motif.positions||[])if(complete(motif,a,b))starts.get(key).add(a);
+  }
+  // Split local arrays from isolated occurrences of the SAME motif. A tandem
+  // elsewhere in the read must not give an isolated occurrence extra priority.
+  const prepared=motifs.flatMap(motif=>{
+    if(motif.role!=='tvr')return [{...motif,repeat_tandem:false,repeat_tandem_interval:[start,end]}];
+    const buckets=[[],[]],size=expected(motif).length,positions=starts.get(expected(motif));
+    for(const [a,b] of motif.positions||[]){
+      if(!complete(motif,a,b))continue;
+      const cached=motif.repeat_tandem_interval?.[0]===start&&motif.repeat_tandem_interval?.[1]===end;
+      const tandem=motif.label!=='TSQ'&&(cached&&motif.repeat_tandem===true||positions?.has(a-size)||positions?.has(a+size));
+      buckets[tandem?1:0].push([a,b]);
+    }
+    return buckets.flatMap((positions,index)=>positions.length?[{...motif,positions,repeat_tandem:index===1,repeat_tandem_interval:[start,end]}]:[]);
+  });
+  const blocked=new Uint8Array(end-start),selected=new Map();
+  const ordered=prepared.map((motif,index)=>({motif,index}))
+    .sort((a,b)=>window.compareMotifDisplayPriority(b.motif,a.motif));
+  for(let first=0;first<ordered.length;){
+    let last=first+1;
+    while(last<ordered.length&&window.compareMotifDisplayPriority(ordered[first].motif,ordered[last].motif)===0)last++;
+    const coverage=[];
+    for(let i=first;i<last;i++){
+      const {motif,index}=ordered[i];
+      const positions=(motif.positions||[]).filter(([a,b])=>motif.role!=='tvr'||!blocked.subarray(a-start,b-start).includes(1));
+      selected.set(index,{...motif,positions});
+      if(window.motifDisplayPriority(motif)[0]>0)for(const position of positions)coverage.push(position);
+    }
+    coverage.forEach(([a,b])=>{const lo=Math.max(start,a),hi=Math.min(end,b);if(hi>lo)blocked.fill(1,lo-start,hi-start);});
+    first=last;
+  }
+  return prepared.map((_,index)=>selected.get(index));
+};
+
 // Function: window.readMappingSummary.
 // Inputs: read (embedded read record); data (source/presentation data)
 // Outputs: Validated query spans and human-readable mapping-summary text.
@@ -105,10 +166,19 @@ window.renderReadTracks = (parent, read, options = {}) => {
   const motifMethod = options.tvrEnabled === false
     ? (options.mismatchEnabled === true ? 'mismatch' : options.mismatchEnabled === false ? 'exact' : null)
     : 'tvr_inclusive';
-  const selectedMotifs = data.motifs_by_method
+  const sourceMotifs = data.motifs_by_method
     ? data.motifs_by_method[motifMethod] ?? null : data.motifs;
+  const selectedMotifs=window.selectWholeTvrMatches(sourceMotifs,data.intervals[motifMethod],data.sequence);
+  // Paint the preferred motif last, using the same priority as composition.
   const motifs = (selectedMotifs || []).filter(m => Array.isArray(m.positions) && m.positions.length > 0).sort((a, b) =>
-    Number(a.role !== 'canonical') - Number(b.role !== 'canonical') || a.label.localeCompare(b.label));
+    window.compareMotifDisplayPriority(a,b) || a.label.localeCompare(b.label));
+  // Legend order follows base percentages, independently of painting priority.
+  const composition=window.readRepeatSummary?.({...data,motifs:selectedMotifs,
+    intervals:{tvr_inclusive:data.intervals[motifMethod]}})?.composition||[];
+  const motifBases=new Map(composition.map(item=>[item.label,item.bases]));
+  const motifLegendRanks=new Map([...new Set([...motifs.map(m=>m.label),'Unassigned bases'])]
+    .sort((a,b)=>(motifBases.get(b)||0)-(motifBases.get(a)||0)||a.localeCompare(b))
+    .map((label,index)=>[label,index]));
   const canonicalName = [...new Set(motifs.filter(m => m.role === 'canonical')
     .map(m => m.searched_motif || m.label.replace(' (canonical)', '')))].join(', ');
 
@@ -194,8 +264,13 @@ window.renderReadTracks = (parent, read, options = {}) => {
       showarrow: false, xanchor: called[1] > read.length * 0.75 ? 'right' : 'left',
       xshift: called[1] > read.length * 0.75 ? -8 : 8, yanchor: 'bottom', font: {size: 12, color: '#243750'}});
     if (exact && called !== exact && exact[1] !== called[1]) {
-      shapes.push({type: 'line', xref: 'x', yref: 'y', x0: exact[1] / 1000,
-        x1: exact[1] / 1000, y0: 0, y1: 1, line: {color: '#7C3AED', width: 1, dash: 'dot'}});
+      // A trace gives this boundary a visible legend key and hover explanation.
+      const canonicalEnd=exact[1]/1000;
+      traces.push({type:'scatter',mode:'lines',x:[canonicalEnd,canonicalEnd],y:[0,1],
+        name:'Canonical telomere end (no mismatches)<br>'+canonicalEnd.toFixed(3)+' kb',
+        legendgroup:'canonical-boundary',legendrank:-1,
+        line:{color:'#7C3AED',width:1,dash:'dot'},
+        hovertemplate:'Canonical telomere end (no mismatches)<br>'+canonicalEnd.toFixed(3)+' kb<extra></extra>'});
     }
   }
 
@@ -207,6 +282,7 @@ window.renderReadTracks = (parent, read, options = {}) => {
   function intervalTrace(motif, positions, lane, showlegend) {
     return {type: 'bar', orientation: 'h', xaxis: 'x2', yaxis: 'y2',
       name: motif.label, legendgroup: motif.label, legend: 'legend2', showlegend,
+      legendrank: motifLegendRanks.get(motif.label)??1000,
       base: positions.map(p => p[0] / 1000), x: positions.map(p => (p[1] - p[0]) / 1000),
       y: positions.map(() => lane), width: 0.56,
       marker: {color: motif.color, line: {width: 0}},
@@ -214,7 +290,7 @@ window.renderReadTracks = (parent, read, options = {}) => {
       hovertemplate: '%{fullData.name}<br>%{customdata[0]:,}–%{customdata[1]:,} bp<extra></extra>'};
   }
   // Unassigned means no exported motif hit within the TVR-inclusive interval,
-  // using the same denominator as the composition chart, not missing exports.
+  // using the same retained matches and denominator as the composition chart.
   if (inclusive && Array.isArray(selectedMotifs)) {
     const spans=motifs.flatMap(m=>m.positions).map(([a,b])=>[Math.max(a,inclusive[0]),Math.min(b,inclusive[1])])
       .filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
@@ -458,5 +534,7 @@ window.renderReadTracks = (parent, read, options = {}) => {
     chart.textContent = 'The exported density graph could not be displayed.';
   });
   if (sequence) add('p', 'Sequence: analyzed NanoTel orientation. Zoom in to see A, C, G and T letters (green, blue, gold and red); ambiguous bases are gray.', panel).className = 'note';
-  add('p', 'NanoTel-exported window densities and call boundaries; no new detection. Variant-inclusive density includes canonical matches plus the named variant category (TVRs or TSQ). Motif colors can overlap; toggle the legend to inspect them. Unmarked bases are not classified as genomic sequence.', panel).className = 'note';
+  const boundaryNote=exact&&called!==exact&&exact[1]!==called[1]
+    ? ' Purple dotted line: canonical telomere end without mismatches ('+(exact[1]/1000).toFixed(3)+' kb). Dark dashed line: end of the selected telomere call ('+(called[1]/1000).toFixed(3)+' kb), as labeled above.' : '';
+  add('p', 'NanoTel-exported window densities and call boundaries; no new detection. Variant-inclusive density includes canonical matches plus the named variant category (TVRs or TSQ). Motif colors can overlap; toggle the legend to inspect them. Unmarked bases are not classified as genomic sequence.'+boundaryNote, panel).className = 'note';
 };

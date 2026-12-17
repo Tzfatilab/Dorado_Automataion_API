@@ -771,12 +771,71 @@ report_tsq_tandems <- function(boundary, hits) {
     end=as.integer(end(boundary)), counts=bins)
 }
 
-# Summary-mode motif aggregates: no per-hit coordinates or sequences are saved.
+# Shared per-occurrence priority for Full/Summary composition. Canonical and
+# TSQ are protected. Other TVRs compete with them by motif length only when
+# this exact occurrence belongs to at least two adjacent full copies.
+report_motif_priorities <- function(boundary, hits) {
+  size <- nchar(as.character(hits$motif))
+  exact <- !is.na(hits$matched_sequence) & hits$matched_sequence == hits$motif
+  tsq <- hits$role == "tvr" & hits$motif == global_tsq_pattern
+  tier <- ifelse(hits$role == "canonical" & exact, 3L, ifelse(tsq, 2L, ifelse(hits$role == "tvr", 1L, 0L)))
+  tandem <- rep(FALSE, nrow(hits))
+  full <- hits$role == "tvr" & !tsq & exact & hits$start >= start(boundary) &
+    hits$end <= end(boundary) & hits$end-hits$start+1L == size
+  for (indices in split(which(full), hits$motif[full])) {
+    starts <- unique(hits$start[indices])
+    tandem[indices] <- (hits$start[indices]-size[indices]) %in% starts |
+                       (hits$start[indices]+size[indices]) %in% starts
+  }
+  # Preserve eligibility only for the SAME called interval. A new boundary
+  # can exclude the adjacent copy that supplied the original tandem evidence.
+  if (is.logical(hits$repeat_tandem) && all(c("repeat_tandem_start", "repeat_tandem_end") %in% names(hits))) {
+    cached <- !is.na(hits$repeat_tandem_start) & !is.na(hits$repeat_tandem_end) &
+      hits$repeat_tandem_start == start(boundary) & hits$repeat_tandem_end == end(boundary)
+    tandem <- tandem | (cached & !is.na(hits$repeat_tandem) & hits$repeat_tandem)
+  }
+  data.frame(tier=as.integer(tier), size=size, tandem=tandem,
+             band=ifelse(tier >= 2L | tandem, 2L, ifelse(tier > 0L, 1L, 0L)))
+}
+
+report_select_whole_tvr_hits <- function(boundary, hits) {
+  if (!nrow(hits)) return(hits)
+  lo <- as.integer(start(boundary)); hi <- as.integer(end(boundary))
+  priorities <- report_motif_priorities(boundary, hits)
+  hits$repeat_tandem <- priorities$tandem
+  hits$repeat_tandem_start <- as.integer(start(boundary))
+  hits$repeat_tandem_end <- as.integer(end(boundary))
+  exact <- !is.na(hits$matched_sequence) & hits$matched_sequence == hits$motif
+  ordered <- order(-priorities$band, -priorities$size, -priorities$tier, method="radix")
+  keys <- with(priorities[ordered, , drop=FALSE], paste(band, size, tier, sep=":"))
+  groups <- split(ordered, cumsum(c(TRUE, keys[-1L] != keys[-length(keys)])))
+  blocked <- raw(hi-lo+1L)
+  retained <- rep(FALSE, nrow(hits))
+  for (indices in groups) {
+    for (i in indices) {
+      a <- hits$start[i]; b <- hits$end[i]
+      if (hits$role[i] == "tvr" &&
+          (a < lo || b > hi || b-a+1L != priorities$size[i] || !exact[i] ||
+           any(blocked[seq.int(a-lo+1L, b-lo+1L)] != as.raw(0L)))) next
+      retained[i] <- TRUE
+    }
+    # Mark after the priority group: equally ranked TVR alternatives stay ambiguous.
+    for (i in indices[retained[indices] & priorities$tier[indices] > 0L]) {
+      a <- max(lo, hits$start[i]); b <- min(hi, hits$end[i])
+      if (b >= a) blocked[seq.int(a-lo+1L, b-lo+1L)] <- as.raw(1L)
+    }
+  }
+  hits[retained, , drop=FALSE]
+}
+
+# Authoritative composition for both Full and Summary. Only compact counts are
+# saved here; Full may additionally export raw hits for navigation and tracks.
 report_repeat_summary <- function(boundary, hits, method = "tvr_inclusive") {
   if (length(boundary) != 1L || width(boundary) <= 0L) return(NULL)
   lo <- as.integer(start(boundary)); hi <- as.integer(end(boundary))
   hits <- hits[hits$end >= lo & hits$start <= hi, , drop=FALSE]
   if (method == "mismatch") hits <- hits[hits$role == "canonical", , drop=FALSE]
+  else hits <- report_select_whole_tvr_hits(boundary, hits)
   observed <- as.character(hits$matched_sequence)
   motif <- as.character(hits$motif)
   if (method == "mismatch" && any(is.na(observed) | !nzchar(observed))) return(NULL)
@@ -789,6 +848,9 @@ report_repeat_summary <- function(boundary, hits, method = "tvr_inclusive") {
   } else {
     labels[hits$role == "tvr" & motif == global_tsq_pattern] <- "TSQ"
   }
+  # Keep priority per occurrence: a tandem array does not promote an isolated
+  # occurrence of the same TVR elsewhere in this telomere.
+  priorities <- report_motif_priorities(boundary, hits)
   bases <- list()
   if (nrow(hits)) {
     ranges <- IRanges::IRanges(start=pmax(lo, hits$start), end=pmin(hi, hits$end))
@@ -796,8 +858,18 @@ report_repeat_summary <- function(boundary, hits, method = "tvr_inclusive") {
     reverse_map <- S4Vectors::mcols(pieces)$revmap
     for (i in seq_along(pieces)) {
       active <- unique(labels[as.integer(reverse_map[[i]])])
-      label <- if (method == "mismatch" && "Canonical" %in% active) "Canonical" else
-        if (length(active) == 1L) active else "Overlapping motifs"
+      if (method == "mismatch") {
+        label <- if ("Canonical" %in% active) "Canonical" else active[1L]
+      } else {
+        indices <- as.integer(reverse_map[[i]])
+        bands <- priorities$band[indices]; sizes <- priorities$size[indices]; tiers <- priorities$tier[indices]
+        first <- order(-bands, -sizes, -tiers)[1L]
+        best <- indices[first]
+        same <- bands == bands[first] & sizes == sizes[first] & tiers == tiers[first]
+        winners <- unique(labels[indices[same]])
+        label <- if (length(winners) == 1L || priorities$tier[best] >= 2L) sort(winners)[1L] else
+          if (priorities$tier[best] == 1L) "Overlapping TVRs (equal length)" else "Overlapping motifs (equal priority)"
+      }
       bases[[label]] <- (if (is.null(bases[[label]])) 0L else bases[[label]]) + as.integer(width(pieces)[i])
     }
   }
@@ -813,6 +885,7 @@ report_repeat_summary <- function(boundary, hits, method = "tvr_inclusive") {
     # Distinct mismatch sequences are counted once per read, matching Full mode.
     result$mismatch_motifs <- count_labels(unique(observed[full & observed != motif]))
   } else {
+    result$composition_policy <- "canonical_tsq_tandem_tvr_v1"
     result$tvr_motifs <- count_labels(motif[hits$role == "tvr"])
   }
   result
@@ -1197,8 +1270,9 @@ search_right_patterns <- function(read, end_index, subseq_width = 18, step_size 
 
 
   assert("Subsequence length is not smaller than the Pattern length!", str_length(pattern) <= subseq_width)
-  # avvoid of limit (end_index > length(read))
-  subseq_end <- min(end_index + subseq_width, length(read))
+  # end_index is the existing boundary, retained unless a match extends it.
+  # Keep the established search windows, starting beyond that boundary.
+  subseq_end <- min(end_index + 1L + subseq_width, length(read))
   new_end <- end_index
   for( i in 1:max_steps) {
     # avoid of limit start index (<= 1)
@@ -1210,7 +1284,7 @@ search_right_patterns <- function(read, end_index, subseq_width = 18, step_size 
                                            subseq_start = curr_start, subseq_end = subseq_end,
                                            with_mismatches = with_mismatch, tvr_patterns = tvr_patterns)
       if(curr_end == -1) { break}
-      new_end <- curr_end
+      new_end <- max(new_end, curr_end)
 
 
 
@@ -1221,7 +1295,7 @@ search_right_patterns <- function(read, end_index, subseq_width = 18, step_size 
                                              subseq_start = curr_start, subseq_end = subseq_end,
                                              with_mismatches = with_mismatch, tvr_patterns = tvr_patterns)
         if(curr_end == -1) { break}
-        new_end <- curr_end
+        new_end <- max(new_end, curr_end)
 
 
       } else {
@@ -1233,7 +1307,7 @@ search_right_patterns <- function(read, end_index, subseq_width = 18, step_size 
         if(length(curr_mp) == 0) {
           break
         }
-        new_end <- max(end(curr_mp)) + curr_start - 1 #  adjust index to the full length read
+        new_end <- max(new_end, max(end(curr_mp)) + curr_start - 1)
 
 
 
@@ -1642,7 +1716,7 @@ find_telo_position_wraper <- function(read, patterns, with_mismatch, tvr_pattern
   # new args: read, patterns, with_mismatch, tvr_patterns
   # use match pattern steps for more accurate results
   if(end(telo_position) < length(read)) {
-    end_acc <- search_right_patterns(read = read , end_index = end(telo_position) + 1, pattern = patterns , with_mismatch = with_mismatch, tvr_patterns = tvr_patterns)
+    end_acc <- search_right_patterns(read = read , end_index = end(telo_position), pattern = patterns , with_mismatch = with_mismatch, tvr_patterns = tvr_patterns)
   } else {
     end_acc <- end(telo_position)
   }
@@ -1780,12 +1854,11 @@ empty_telomere_summary <- function(tvr_patterns = NULL, summary_only = FALSE) {
         df[[paste0(field, suffix)]] <- integer()
     }
   }
-  # Retain compact coverage facts even when detailed tracks are skipped.
-  if (summary_only) {
-    df$repeat_coverage <- character()
-    df$repeat_summary <- character()
-    df$mismatch_summary <- character()
-  }
+  # Full and Summary consume the same authoritative compact composition.
+  df$repeat_summary <- character()
+  df$mismatch_summary <- character()
+  # Full already exports this legacy coverage record with its detailed tracks.
+  if (summary_only) df$repeat_coverage <- character()
 
   df
 }
@@ -1991,17 +2064,19 @@ analyze_read <- function(current_seq, current_serial, pattern_list, min_density,
     if (!is.null(tandems)) df$tsq_tandem_counts <- as.character(jsonlite::toJSON(
       tandems, auto_unbox=TRUE, digits=NA))
   }
-  if (summary_only && global_max_mismatch > 0 && !is.na(telo_start2) && telo_start2 > 0) {
+  if (global_max_mismatch > 0 && !is.na(telo_start2) && telo_start2 > 0) {
     summary <- report_repeat_summary(telo_position2, analyze_list2[[2]]$motif_matches,
                                      method="mismatch")
     if (!is.null(summary)) df$mismatch_summary <- as.character(jsonlite::toJSON(
       summary, auto_unbox=TRUE, digits=NA))
   }
-  if (summary_only && !is.null(tvr_patterns) && !is.na(telo_start3) && telo_start3 > 0) {
-    coverage <- report_repeat_coverage(current_fastq_name, telo_position3,
-      analyze_list3[[2]]$motif_matches)
-    if (!is.null(coverage)) df$repeat_coverage <- as.character(jsonlite::toJSON(
-      coverage, auto_unbox=TRUE, digits=NA))
+  if (!is.null(tvr_patterns) && !is.na(telo_start3) && telo_start3 > 0) {
+    if (summary_only) {
+      coverage <- report_repeat_coverage(current_fastq_name, telo_position3,
+        analyze_list3[[2]]$motif_matches)
+      if (!is.null(coverage)) df$repeat_coverage <- as.character(jsonlite::toJSON(
+        coverage, auto_unbox=TRUE, digits=NA))
+    }
     summary <- report_repeat_summary(telo_position3, analyze_list3[[2]]$motif_matches)
     if (!is.null(summary)) df$repeat_summary <- as.character(jsonlite::toJSON(
       summary, auto_unbox=TRUE, digits=NA))

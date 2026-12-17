@@ -100,7 +100,7 @@ def render_screen(run, results_root=None, summary_only=False, comparisons=None, 
         # quartiles from these source lengths; jitter only separates markers
         # horizontally and never changes a read's length.
         boxes.add_trace(go.Violin(name=item["label"].replace("barcode", "BC"), y=values,
-            customdata=customdata, points="all", bandwidth=1.0 if len(set(values)) > 1 else 0, spanmode="hard", scalemode="width", box=dict(visible=False), pointpos=0, fillcolor="#a6d0f5", line_color="#214e78",
+            customdata=customdata, points="all", bandwidth=1.0 if len(set(values)) > 1 else 0, spanmode="hard", scalemode="width", box=dict(visible=False), pointpos=0, fillcolor="rgba(0,0,0,0)", line=dict(color="rgba(0,0,0,0)", width=0),
             marker=dict(color="#ffffff", size=7, line=dict(color="#299b37", width=1)), hovertemplate="%{customdata[2]}<br>Telomere length: %{y:.3f} kb<br>Click to open read<extra>%{fullData.name}</extra>"))
     boxes.update_layout(xaxis_title="Barcode", yaxis_title="Telomere length (kb)",
                         xaxis=dict(type='category',categoryorder='array',
@@ -122,7 +122,7 @@ def render_screen(run, results_root=None, summary_only=False, comparisons=None, 
             margin=dict(l=65, r=120 if index == 5 else 24, t=25, b=65), font=dict(family="Segoe UI, Arial", color="#12203c"))
         if index == 2:
             from ..shared.plot_statistics import add_group_statistics
-            add_group_statistics(fig, [(trace.name, list(trace.y)) for trace in fig.data], include_median=False,
+            add_group_statistics(fig, [(trace.name, list(trace.y)) for trace in fig.data], include_median=True, include_mean=False,
                                  short_cutoffs=short_cutoffs)
             cutoffs = {value for value in short_cutoffs.values() if value is not None}
             if len(cutoffs) == 1 and None not in short_cutoffs.values():

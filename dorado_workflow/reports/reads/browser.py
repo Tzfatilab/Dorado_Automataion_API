@@ -1,13 +1,15 @@
 """Offline read browser over the exported post-filtered population.
 
-Base coverage is displayed only when supplied by validated scientific exports.
+Base coverage is partitioned from exported motif evidence without searching sequences.
 """
 import json
 from html import escape
 from collections import Counter
 from dorado_workflow.reports.shared.colors import motif_color
 from pathlib import Path
+from ..barcode.repeats import COMPOSITION_POLICY
 from ..interactive.identities import read_label, serial_number
+from ..interactive.repeat_summary import exclusive_repeat_content, summarize_tracks
 from ..shared.filter_reasons import short_filter_reason, FILTER_REASON_JAVASCRIPT
 from dorado_workflow.reports.reads.density import read_track_data, READ_TRACK_SCRIPT, motif_display_label
 
@@ -89,6 +91,12 @@ def read_rows(barcode, include_unfiltered=False, plot_folder=None, include_track
                              if hit['method'] == 'tvr_inclusive' and hit['role'] == 'tvr'
                              and hit['end'] > interval.value['start'] and hit['start'] < interval.value['end']})
                         if motif_counts is not None else None)
+        # Use the pie's exclusive partition for both cards and table exports.
+        # Older compact summaries lack the coordinates needed to resolve overlap.
+        summary = compact.value if compact and compact.status == 'available' else None
+        if not summary or summary.get('composition_policy') != COMPOSITION_POLICY:
+            summary = summarize_tracks(read) if read else None
+        content = exclusive_repeat_content(summary)
         pattern = measurement('tsq_pattern') or 'AACCGC'
         if tvr_patterns is not None:
             tvr_patterns = [motif for motif in tvr_patterns if motif != pattern]
@@ -132,6 +140,7 @@ def read_rows(barcode, include_unfiltered=False, plot_folder=None, include_track
                          chromosomes=sorted(chromosomes),
                          mapping_assignments=[dict(chromosome=chromosome, arm=arm)
                                               for chromosome, arm in sorted(assignments)]))
+        rows[-1].update(content)
         if include_tracks:
             rows[-1]['track_data'] = read_track_data(read, plot_folder)
     return rows

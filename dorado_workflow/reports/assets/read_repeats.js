@@ -6,7 +6,14 @@ window.readRepeatSummary = data => {
   data = window.reportObservedMotifs?.(data) || data;
   const interval = data?.intervals?.tvr_inclusive;
   if (!interval || !Array.isArray(data.motifs)) return null;
-  const [start, end] = interval, groups = [], events = new Map();
+  const [start, end] = interval, groups = [], priorities = [], events = new Map();
+  // Current reports carry the validated NanoTel composition. Coordinates below
+  // serve the region table; base attribution is only a legacy-file fallback.
+  const source=data.repeat_composition;
+  const sourceComposition=source?.composition_policy==='canonical_tsq_tandem_tvr_v1'&&source?.start===start&&source?.end===end&&Array.isArray(source.entries)
+    &&source.entries.every(item=>typeof item.label==='string'&&Number.isSafeInteger(item.bases)&&item.bases>=0)
+    &&source.entries.reduce((sum,item)=>sum+item.bases,0)===end-start?source.entries:null;
+  const selectedMotifs=window.selectWholeTvrMatches(data.motifs,interval,data.sequence);
   if (!(end > start)) return null;
   // Function: event.
   // Inputs: position (coordinate-label position); index (zero-based index); delta (change in active
@@ -16,42 +23,29 @@ window.readRepeatSummary = data => {
     if (!events.has(position)) events.set(position, []);
     events.get(position).push([index, delta]);
   };
-  const regions = [], unassignedRegions = [];
-  data.motifs.forEach(motif => {
-    const positions = motif.positions.map(([a, b]) => {
-      // Read the complete exported match before clipping it to the interval.
-      // Keep the shared composition category, but name table regions by the
-      // actual observed sequence when that sequence is available.
-      const observed=motif.label==='Mismatch'&&typeof data.sequence==='string'
-        &&Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&b>a&&b<=data.sequence.length
-        ? data.sequence.slice(a,b):null;
-      const label=observed&&/^[ACGT]+$/.test(observed)?observed+' (mismatch)':motif.label;
-      return {start:Math.max(start,a),end:Math.min(end,b),label};
-    }).filter(p=>p.end>p.start).sort((a,b)=>a.start-b.start||a.end-b.end);
+  const regions = [], unassignedRegions = [], sourcePositions = [];
+  selectedMotifs.forEach(motif => {
+    const positions = motif.positions.map(([a, b]) => ({
+      start:Math.max(start,a),end:Math.min(end,b)
+    })).filter(p=>p.end>p.start).sort((a,b)=>a.start-b.start||a.end-b.end);
     // Multiple searched motifs can contribute to the shared Mismatch category.
     // Treat their overlapping spans as one category, counting each base once.
-    let index = groups.findIndex(group => group.label === motif.label);
-    if (index < 0) { index = groups.length; groups.push({label: motif.label, color: motif.color, bases: 0}); }
-    const lastRegions=new Map();
-    positions.forEach(({start:a,end:b,label}) => {
+    let index = groups.findIndex((group,index) => group.label === motif.label &&
+      window.compareMotifDisplayPriority(motif,priorities[index])===0);
+    if (index < 0) {
+      index = groups.length; groups.push({label: motif.label, color: motif.color, bases: 0});
+      priorities.push(motif);
+    }
+    if (!sourcePositions[index]) sourcePositions[index]=[];
+    for(const position of positions)sourcePositions[index].push(position);
+    positions.forEach(({start:a,end:b}) => {
       event(a, index, 1); event(b, index, -1);
-      if (motif.role !== 'tvr') return;
-      // Merge touching/overlapping hits only within the same motif. The count
-      // records exported matches, not an inferred number of perfect repeats.
-      let region=lastRegions.get(label);
-      if (region && a <= region.end) {
-        region.end = Math.max(region.end, b); region.matches++;
-      } else {
-        region = {start: a, end: b, matches: 1, motif: label, color: motif.color};
-        regions.push(region);
-        lastRegions.set(label,region);
-      }
     });
   });
-  // Sweep interval edges to assign each base once. Multiple different motifs
-  // become an explicit overlap slice; unmatched bases remain unassigned.
+  // Assign each base to the highest-priority active motif. Canonical/TVR
+  // overlaps are resolved; equally long competing TVRs stay ambiguous.
   event(start, -1, 0); event(end, -1, 0);
-  const active = new Map(); let previous = start, overlap = 0, unassigned = 0;
+  const active = new Map(); let previous = start, overlap = 0, unassigned = 0, variantOverlapOnly = true;
   [...events.keys()].sort((a, b) => a - b).forEach(position => {
     const width = position - previous;
     if (!active.size) {
@@ -62,8 +56,20 @@ window.readRepeatSummary = data => {
         else unassignedRegions.push({start:previous,end:position,matches:null,motif:'Unassigned bases',color:'#b5bdc7'});
       }
     }
-    else if (active.size === 1) groups[active.keys().next().value].bases += width;
-    else overlap += width;
+    else if(!sourceComposition) {
+      let winner=null,tied=false;
+      active.forEach((count,index)=>{
+        const comparison=winner===null?1:window.compareMotifDisplayPriority(priorities[index],priorities[winner]);
+        if(comparison>0){winner=index;tied=false;}
+        else if(comparison===0)tied=true;
+      });
+      const tier=window.motifDisplayPriority(priorities[winner])[0];
+      if(tied&&tier<2){
+        overlap+=width;variantOverlapOnly=variantOverlapOnly&&tier===1;
+      } else {
+        groups[winner].bases+=width;
+      }
+    }
     events.get(position).forEach(([index, delta]) => {
       if (index < 0) return;
       const count = (active.get(index) || 0) + delta;
@@ -71,10 +77,25 @@ window.readRepeatSummary = data => {
     });
     previous = position;
   });
-  if (overlap) groups.push({label: 'Overlapping motifs', color: '#5F6875', bases: overlap});
+  // Table rows show complete retained source hits, never fragments from the
+  // base partition. Equal-length alternatives can share the ambiguity slice.
+  sourcePositions.forEach((positions,index)=>{
+    if(priorities[index].role!=='tvr')return;
+    let last=null;
+    positions.sort((a,b)=>a.start-b.start||a.end-b.end).forEach(hit=>{
+      if(last&&hit.start<=last.end){last.end=Math.max(last.end,hit.end);last.matches++;}
+      else {last={start:hit.start,end:hit.end,matches:1,motif:groups[index].label,color:groups[index].color};regions.push(last);}
+    });
+  });
+  if (overlap) groups.push({label: variantOverlapOnly ? 'Overlapping TVRs (equal length)' : 'Overlapping motifs (equal priority)', color: '#5F6875', bases: overlap});
   if (unassigned) groups.push({label: 'Unassigned bases', color: '#b5bdc7', bases: unassigned});
   regions.sort((a, b) => a.start - b.start || a.end - b.end || a.motif.localeCompare(b.motif));
-  return {start, end, regions, unassignedRegions, composition: groups.filter(g => g.bases > 0)};
+  const combined=new Map();
+  for(const group of groups){
+    if(!combined.has(group.label))combined.set(group.label,{...group,bases:0});
+    combined.get(group.label).bases+=group.bases;
+  }
+  return {start, end, regions, unassignedRegions, composition: sourceComposition || [...combined.values()].filter(g => g.bases > 0).sort((a,b)=>b.bases-a.bases||a.label.localeCompare(b.label))};
 };
 
 // Function: window.renderReadRepeats.
@@ -94,7 +115,9 @@ window.renderReadRepeats = (parent, read) => {
   if (!summary) return null;  // Missing evidence: omit both panels entirely.
   const grid = add('div', '', parent); grid.className = 'read-repeat-panels';
   const detected = add('section', '', grid), composition = add('section', '', grid);
-  const regionsHeading=add('h3', summary?.regions.some(region=>region.motif==='TSQ')?'TVRs, TSQ and unassigned regions':'TVRs and unassigned regions', detected);
+  const hasTsq=summary.regions.some(region=>region.motif.startsWith('TSQ'));
+  const regionsTitle=hasTsq?'TVRs, TSQ and unassigned regions':'TVRs and unassigned regions';
+  const regionsHeading=add('h3',regionsTitle,detected);
   add('h3', 'Repeat composition in telomere region', composition);
   const span = summary.end - summary.start;
   const shortUnassigned=summary.unassignedRegions.filter(region=>region.end-region.start<4);
@@ -162,7 +185,7 @@ window.renderReadRepeats = (parent, read) => {
   const render = () => {
     body.replaceChildren(); nav.replaceChildren();
     const shownCount=summary.unassignedRegions.length-(showAllUnassigned?0:shortUnassigned.length);
-    regionsHeading.textContent='TVRs and unassigned regions ('+summary.regions.length.toLocaleString()+' TVRs, '+shownCount.toLocaleString()+' unassigned shown)';
+    regionsHeading.textContent=regionsTitle+' ('+summary.regions.length.toLocaleString()+(hasTsq?' TVR/TSQ regions, ':' TVR regions, ')+shownCount.toLocaleString()+' unassigned shown)';
     gapNote.textContent=showAllUnassigned?'All unassigned regions are listed. Base composition and percentages include every base.':
       shortUnassigned.length?shortUnassigned.length.toLocaleString()+' short unassigned regions (1\u20133 bp), totaling '+hiddenBases.toLocaleString()+' bp, are hidden. Base composition and percentages include these bases.':
       'No unassigned regions shorter than 4 bp. All unassigned regions are listed.';
@@ -214,7 +237,7 @@ window.renderReadRepeats = (parent, read) => {
         }
       };
       [region.start + 1, region.end, region.end - region.start].forEach(value => add('td', value.toLocaleString(), row));
-      add('td', region.matches == null ? 'Not applicable' : region.matches.toLocaleString(), row);
+      add('td', region.matches==null?'Not applicable':region.matches.toLocaleString(), row);
       add('td', (100 * (region.start - summary.start) / span).toFixed(1) + '%', row);
     });
     if (sorted.length > 25) {
@@ -229,8 +252,8 @@ window.renderReadRepeats = (parent, read) => {
   };
   if(gapToggle)gapToggle.onclick=()=>{showAllUnassigned=!showAllUnassigned;page=0;render();};
   render();
-  if (!summary.regions.length) add('p', 'No exported TVR matches in this telomere interval.', detected);
-  add('p', 'Adjacent or overlapping matches of the same motif form one row. Positions are 1-based inclusive, clipped to the TVR-inclusive telomere. Unassigned regions have no exported motif match and are not TVRs. Repeats counts exported matches; relative position is the row start within that interval.', detected).className = 'note';
+  if (!summary.regions.length) add('p', 'No TVR regions remain after applying motif-length priority.', detected);
+  add('p', 'Regions use the same priority as the composition chart: canonical and TSQ first; only a longer TVR in at least two consecutive copies can override them. Only complete exact TVR matches are listed. A TVR overlapping a higher-priority match is rejected in full. Adjacent or overlapping retained matches of the same motif form one row. Equal-length alternatives remain ambiguous; their shared bases are counted once in composition. Repeats counts complete retained matches. Positions are 1-based inclusive; relative position is the row start within the telomere interval. Unassigned regions have no retained motif match.', detected).className = 'note';
 
   const layout = add('div', '', composition); layout.className = 'read-composition-layout';
   const plot = add('div', '', layout); plot.className = 'read-composition-donut'; plot.style.height = '270px';
@@ -248,6 +271,6 @@ window.renderReadRepeats = (parent, read) => {
       annotations: [{xref: 'paper', yref: 'paper', x: 0.5, y: 0.5, showarrow: false,
         text: '<b>' + (span / 1000).toFixed(3) + ' kb</b><br>telomere', font: {size: 16, color: '#14263c'}}]},
     {responsive: true, displaylogo: false}).catch(() => {plot.textContent = 'Composition chart unavailable; percentages are listed alongside.';});
-  add('p', 'Percent of bases in the TVR-inclusive interval. Each base is counted once; different motifs sharing bases form the overlap slice. Unassigned bases are shown separately. These percentages may differ from overlapping coverage percentages in Key Statistics.', composition).className = 'note';
+  add('p', 'Percent of bases in the TVR-inclusive interval. Only complete exact TVR matches are retained. Each base is counted once: canonical and TSQ take priority unless a longer TVR occurs in at least two consecutive copies. Equally long competing TVRs remain in an overlap slice. Unassigned bases are shown separately. Key Statistics and the read table use this same partition.', composition).className = 'note';
   return grid;
 };

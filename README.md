@@ -9,12 +9,14 @@ telomere detection, optional chromosome mapping, and downstream filtering and
 statistics. Results are saved as an interactive HTML dashboard and an Excel
 workbook, with barcode summaries and read-level measurements.
 
-Use **Recalculate results** to change post-analysis filters and rebuild reports
+Use **Reanalyze** to change post-analysis filters and rebuild reports
 from saved NanoTel measurements without repeating basecalling or sequence-level
 telomere detection. The GUI is the installed entry point; backend commands remain
 available for source-based workflows.
 
 ## Installation and tools
+
+See the [installation guide](INSTALL.md) for Windows and Linux setup.
 
 Use Python 3.10 or newer. Install the Python package from the repository root:
 
@@ -22,7 +24,7 @@ Use Python 3.10 or newer. Install the Python package from the repository root:
 python -m pip install .
 ```
 
-Python dependencies are declared in `pyproject.toml` (PySide6 and openpyxl).
+Python dependencies are declared in `pyproject.toml` (PySide6, openpyxl, reportlab and Plotly).
 Install external tools separately and make them available in `PATH`:
 
 - Dorado for basecalling and demultiplexing, plus the appropriate model.
@@ -33,7 +35,6 @@ Install external tools separately and make them available in `PATH`:
 
 Reference FASTA files and Dorado models must be supplied locally. See
 [packaging notes](packaging/README.md) for resource and distribution limitations.
-No dependencies were added by the readability refactor.
 
 ## Run the GUI
 
@@ -57,10 +58,10 @@ the input folder and **Output Path**. Then select the required **Analysis Steps*
 | **POD5 (Raw Signals)** | **Basecalling**, optionally followed by **NanoTel Analysis** | Call bases and separate barcodes; add NanoTel to analyze telomeres. |
 | **BAM (Basecalled)** | **NanoTel Analysis** | Convert existing basecalled reads to FASTQ for telomere analysis. |
 | **FASTQ** | **NanoTel Analysis** | Analyze sequence reads; use barcode folders directly or demultiplex unsplit input with the configured kit. |
-| **Existing project** | **Recalculate results** | Refilter saved NanoTel measurements and regenerate reports. |
+| **NanoTel results** | **Reanalyze** | Refilter saved NanoTel measurements and regenerate reports. |
 
 For a complete POD5-to-telomere workflow, select both **Basecalling** and
-**NanoTel Analysis**. **Recalculate results** runs separately from those steps.
+**NanoTel Analysis**. **Reanalyze** runs separately from those steps.
 Mapping and base-modification options are available in their corresponding
 analysis panels and require the appropriate reference files and tools.
 
@@ -80,7 +81,7 @@ to override them for the next run.
 | **Minimum density (%)** | Minimum telomeric repeat density, entered as a percentage in the GUI. |
 | **Short telomere cutoff (bp)** | Length strictly below which a telomere is counted as short. This reporting cutoff does not itself remove reads. |
 | **Run mapping** | Include chromosome mapping in the analysis. |
-| **Allow 1 mismatch** | Allow one difference when searching canonical and selected TVR motifs. |
+| **Allow 1 mismatch** | Allow one mismatch for canonical telomere motifs only. TVR and TSQ matches are always exact. |
 | **Summary only** | Generate the shared dashboard with barcode pages and read tables, plus Excel, while omitting individual-read pages and detailed NanoTel outputs. |
 
 Under **TVR Mode**, select **Preset**, **TSQ1**, **Manual**, or a combination.
@@ -89,13 +90,13 @@ patterns. **Preset** forces exact matching and disables **Allow 1 mismatch**.
 **TSQ1** initially enables that checkbox; it can be cleared when Preset is not
 selected. Manual patterns must contain at least five A/C/G/T bases.
 
-### Recalculate results from an existing project
+### Reanalyze saved NanoTel results
 
-1. Select **Existing project** and choose the original project or its `results` folder.
-2. Select **Recalculate results** under **Analysis Steps**.
+1. Select **NanoTel results** and choose the original project or its `results` folder.
+2. Select **Reanalyze** under **Analysis Steps**.
 3. Adjust the four numeric analysis options. If the original run included mapping,
    its saved alignments are refiltered automatically; there is no mapping toggle
-   or new alignment step in Recalculate.
+   or new alignment step in Reanalyze.
 4. Choose **Summary only** or a full report. **Output Path** defaults to `Recalculated results` inside the source project; each run creates its own timestamped folder there. You can choose another output location.
 5. Run the analysis to regenerate filtered results, Excel and the dashboard.
 
@@ -105,7 +106,8 @@ is reused when available; legacy projects may require confirmation of whether
 the reads were trimmed.
 
 Reanalysis uses original before-filter NanoTel CSVs, including native sources
-compressed in `results/nanotel/supporting_data/source_data.zip`, together with
+compressed in `results/supporting_data/source_data.zip` (or the legacy
+`results/nanotel/supporting_data/source_data.zip` location), together with
 the recorded settings. Legacy source worksheets remain supported. New Excel
 files are presentation reports: keep the complete results folder for reanalysis;
 a standalone dashboard or workbook is insufficient.
@@ -159,6 +161,22 @@ reanalysis.
 and Summary modes, including CLI runs. It uses the same summary values and
 grouped headers, with landscape pages and repeated headings for longer tables.
 
+### Repeat composition and length statistics
+
+Composition assigns each telomere base once. Exact canonical and TSQ matches
+have priority. A longer TVR can override them only where the same TVR occurs
+in at least two consecutive, complete copies inside the called telomere.
+Equal-length canonical or TSQ matches retain priority over ordinary TVRs.
+Lower-priority TVR and TSQ matches are rejected as whole matches rather than
+shown as partial motifs. These rules affect composition, not telomere detection.
+
+A run-log warning identifies selected TVRs made solely of multiple copies of
+canonical or TSQ motifs, including cyclic phases and reverse complements.
+The warning does not remove motifs or block analysis.
+
+Barcode length summaries use medians; chromosome-end comparisons use means.
+Statistics use available measurements for each method, so denominators can differ.
+
 ### Settings and profiles
 
 Open **Settings & Configuration** in the sidebar:
@@ -208,7 +226,23 @@ python -m dorado_workflow.main --config lab_config.json --output-dir runs align 
 python -m dorado_workflow.main --config lab_config.json --output-dir runs r-analysis Trial_75 --no-mapping --no-methylation
 ```
 
-The existing commands are `pod5`, `fastq`, `nanotel`, `align` and `r-analysis`.
+The workflow commands are `pod5`, `fastq`, `nanotel`, `align`, `r-analysis` and `reanalyze`.
+
+| Command | Command-specific options and behavior |
+| --- | --- |
+| `pod5 TRIAL INPUT` | `--mapping` / `--no-mapping` (off by default), `--methylation`, `--align-during-basecalling` |
+| `fastq TRIAL INPUT` | FASTQ or BAM input; `--mapping` / `--no-mapping` (on by default), `--has-methylation`, `--bam-is-aligned` |
+| `nanotel TRIAL INPUT` | Barcode FASTQ folders; Full runs detection only, Summary also filters and publishes reports |
+| `align TRIAL INPUT` | Align input sequences only; does not run NanoTel or publish reports |
+| `r-analysis TRIAL` | Process existing workspace outputs; filtration, mapping and methylation default to on; disable with `--no-filtration`, `--no-mapping`, `--no-methylation` |
+| `reanalyze PROJECT` | Restore a saved project or results folder, refilter and rebuild reports; see options below |
+
+The five fresh-run/workspace commands accept `--config`, `--output-dir` and
+`--organism`. Of those commands, every command except `align` also accepts `--summary-only` / `--full` and `--include-km` /
+`--no-include-km`; omitted values retain the configuration settings.
+Use `python -m dorado_workflow.main COMMAND --help` for a command's full syntax.
+The top-level `--help` and `--version` options are also available.
+
 The built-in organisms are `mouse`, `human` and `zebrafish`; `--organism` also
 accepts registered reference keys from the configuration. Omit it to retain the
 configured default organism and its kit/analysis settings. `r-analysis` keeps its
@@ -232,12 +266,51 @@ For already aligned BAM inputs with modification tags, use `fastq ...
 --has-methylation --bam-is-aligned`; FASTQ files cannot provide those tags.
 The `nanotel` command expects barcode folders and performs detection only in
 Full mode. Its Summary mode also runs filtering to produce the compact reports.
-The CLI currently has no saved-project Reanalyze command or named GUI-profile
-selector. `r-analysis` operates on an existing analysis workspace, not as a
-replacement for restoring an archived project. Supply workflow configuration
-JSON explicitly; GUI App Settings and the selected GUI profile are not loaded
-automatically by backend commands.
+Use `reanalyze` to restore a saved project and rebuild filtered reports:
+
+```sh
+python -m dorado_workflow.main reanalyze /data/PROJECT
+python -m dorado_workflow.main reanalyze /data/PROJECT/results --summary-only --min-density 0.75 --short-telomere-threshold-bp 3000
+```
+
+It uses the same saved-project service as GUI Reanalyze. Options are
+`--min-read-length` (bp; 0 disables the minimum-length filter),
+`--max-telomere-start` (bp, also sets edge distance), `--min-density` (fraction),
+`--short-telomere-threshold-bp`, `--summary-only` / `--full`, `--config`, and
+`--output-dir`. Unspecified thresholds and report mode use the source settings.
+Explicit thresholds are used directly, without the GUI's trimming adjustment.
+If the original trimming state is missing, supply
+`--trim-status trimmed` or `--trim-status untrimmed`.
+
+Each invocation creates a new run folder, by default inside the source project's
+`Recalculated results` folder. The original project is preserved. Organism,
+TVR/TSQ, mismatch and KM settings remain inherited from the source; saved mapping
+is refiltered if originally enabled. No new detection or alignment is run.
+A standalone dashboard or presentation-only workbook is insufficient.
+
+`r-analysis` operates on an existing analysis workspace; it does not restore an
+archived project. There is no named GUI-profile selector on the CLI. Supply
+workflow configuration JSON explicitly; GUI App settings and the selected GUI
+profile are not loaded automatically by backend commands.
 The raw NanoTel CLI remains available as `Rscript dorado_workflow/data/NanoTel.R --help`.
+Its options are separate from the Python workflow CLI; for example, raw R accepts
+`--max_mismatch`, whereas the Python workflow reads that value from configuration.
+Both routes use the same NanoTel detection and repeat-composition implementation.
+The advisory warning for redundant canonical/TSQ multiples is emitted by the
+Python NanoTel processor; direct R invocation does not emit that warning.
+
+Standalone report helpers are also available for existing results. These rebuild
+reports or combine exported statistics; they do not run detection or refilter
+saved measurements like `reanalyze`:
+
+```sh
+python -m dorado_workflow.reports.overview.dashboard RESULTS --output NEW_REPORT_FOLDER
+python -m dorado_workflow.reports.interactive RESULTS --output NEW_REPORT_FOLDER
+python -m dorado_workflow.reports.exports.kaplan_meier --output-dir OUTPUT_FOLDER BARCODE_KM_CSV
+```
+
+The interactive compatibility helper also accepts `--metadata FILE` for explicit
+run metadata. Keep the source results available when rebuilding reports.
 
 Example barcode layout:
 
@@ -264,7 +337,7 @@ configuration plus its on-screen overrides; `--config` is a backend option.
 Existing setting names and defaults are retained. In `nanotel`:
 
 - `min_density` and `density_threshold` are fractions between 0 and 1.
-- `max_mismatch` is 0 or 1, shared by canonical and TVR searches.
+- `max_mismatch` is 0 or 1 and applies only to canonical motifs; TVR and TSQ searches use exact matches.
 - `short_telomere_threshold_bp` is a positive integer in base pairs.
 - `min_read_length`, `read_length`, `max_telomere_start` and `max_edge_distance`
   are measured in base pairs. Optional minimum-length filtering can be disabled
@@ -298,7 +371,7 @@ Default layout (directory names can be configured):
 
 Full and Summary use one streaming Excel writer. Native raw and filtered CSVs,
 analysis metadata and saved barcode figures are compressed under
-`nanotel/supporting_data/source_data.zip` after publication. Per-read motif and
+`supporting_data/source_data.zip` after publication. Per-read motif and
 density tracks retain their existing native storage and are omitted from
 Summary loading when compact summaries suffice. Imported Full read tracks are
 spilled to a temporary file between barcodes; HTML payloads are also written

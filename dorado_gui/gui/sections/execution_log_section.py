@@ -805,7 +805,8 @@ class ExecutionLogSection:
             return ""
 
         lower_line = line.lower()
-        lower_line = re.sub(r'\bfailed:\s*0\b', '', lower_line)
+        # Ignore zero-failure counts in raw and compact stage summaries.
+        lower_line = re.sub(r'\bfailed:\s*0\b|\b0\s+failed\b(?!\s*:)', '', lower_line)
         is_failure = (
             " failed" in lower_line
             or "could not be completed" in lower_line

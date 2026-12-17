@@ -15,7 +15,7 @@ Usage:
     # Single process execution
     python -m dorado_workflow.main nanotel Trial_75 /path/to/fastq
     python -m dorado_workflow.main align Trial_75 /path/to/fastq --organism mouse
-    python -m dorado_workflow.main r-analysis Trial_75 --filtration --mapping --methylation
+    python -m dorado_workflow.main r-analysis Trial_75 --no-mapping --no-methylation
 
     # Show version
     python -m dorado_workflow.main --version
@@ -229,6 +229,58 @@ def cmd_r_analysis_only(args) -> int:
     return 0 if success else 1
 
 
+
+def cmd_reanalyze(args) -> int:
+    """Refilter saved measurements using the same service as GUI Reanalyze."""
+    from datetime import datetime
+    from uuid import uuid4
+    from dorado_workflow.operators.reanalysis import run_reanalysis
+    from dorado_workflow.processors.project_sources import ProjectSources
+    from dorado_workflow.utils.analysis_validation import validate_nanotel_settings
+
+    # Validate before creating any output directories.
+    values = {
+        'min_read_length': args.min_read_length,
+        'max_telomere_start': args.max_telomere_start,
+        'density_threshold': args.min_density,
+        'short_telomere_threshold_bp': args.short_telomere_threshold_bp,
+    }
+    validate_nanotel_settings({key: value for key, value in values.items() if value is not None})
+    source = ProjectSources.inspect(args.project)
+    trim = args.trim_status or source.params.get('input_trim_status')
+    if trim not in {'trimmed', 'untrimmed'}:
+        raise ValueError('Original trimming state is unknown. Specify --trim-status trimmed or untrimmed.')
+    config_data = ConfigManager(args.config).config if args.config else None
+
+    def create_context(**options):
+        # Unique output paths preserve the source and previous reanalysis runs.
+        name = 'Telomere Analyzer_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid4().hex[:8]
+        root = Path(options['output_dir']) / name
+        root.mkdir(parents=True, exist_ok=False)
+        context = setup_context(name, str(root.parent), organism=options['organism'],
+                                config_data=options['config_data'], log_callback=options['log'])
+        print('Results will be saved under: ' + str(context.path_manager.get_results_dir_path()))
+        return context
+
+    def supplied(value):
+        return '' if value is None else str(value)
+
+    code, message = run_reanalysis(
+        project_path=args.project, source=source, output_dir=args.output_dir,
+        organism=source.organism,
+        summary_only=(bool(source.params.get('summary_only', False))
+                      if args.summary_only is None else args.summary_only),
+        read_length=supplied(args.min_read_length),
+        max_telomere_start=supplied(args.max_telomere_start),
+        density=supplied(args.min_density), short_cutoff=supplied(args.short_telomere_threshold_bp),
+        config_data=config_data, log=print, check_cancelled=lambda: None,
+        stop_cb=None, report_cb=None, trim_status=trim, context_factory=create_context,
+        adjust_start_for_trimming=False,
+    )
+    print(message)
+    return code
+
+
 def main():
     """Main entry point with argument parsing.
 
@@ -254,6 +306,9 @@ Examples:
   python -m dorado_workflow.main nanotel Trial_75 /data/fastqs
   python -m dorado_workflow.main align Trial_75 /data/fastqs --organism mouse
 
+  # Reanalyze a saved project
+  python -m dorado_workflow.main reanalyze /data/previous_project --summary-only
+
   # R analysis - all three by default
   python -m dorado_workflow.main r-analysis Trial_75
 
@@ -273,7 +328,7 @@ Examples:
     # POD5 workflow
     parser_pod5 = subparsers.add_parser(
         'pod5',
-        help='Run complete POD5 workflow (basecall -> demux -> nanotel -> align -> R analysis)'
+        help='Run POD5 workflow (basecall -> demux -> NanoTel -> optional mapping -> reports)'
     )
     parser_pod5.add_argument('trial_name', help='Trial name (e.g., Trial_75)')
     parser_pod5.add_argument('input', help='Path to POD5 input (file or directory)')
@@ -290,7 +345,7 @@ Examples:
     # FASTQ workflow
     parser_fastq = subparsers.add_parser(
         'fastq',
-        help='Run FASTQ workflow (nanotel -> align -> R filtration)'
+        help='Run FASTQ/BAM workflow (NanoTel -> optional mapping -> filtering and reports)'
     )
     parser_fastq.add_argument('trial_name', help='Trial name (e.g., Trial_75)')
     parser_fastq.add_argument('input', help='Path to FASTQ or BAM input')
@@ -307,7 +362,7 @@ Examples:
     # NanoTel only
     parser_nanotel = subparsers.add_parser(
         'nanotel',
-        help='Run NanoTel analysis only'
+        help='Run NanoTel on barcode FASTQ folders; Summary mode also filters and publishes reports'
     )
     parser_nanotel.add_argument('trial_name', help='Trial name')
     parser_nanotel.add_argument('input', help='Path to FASTQ directory')
@@ -337,6 +392,24 @@ Examples:
     parser_r.add_argument('--no-methylation', dest='methylation', action='store_false', default=True,
                           help='Skip methylation analysis (default: run methylation)')
     parser_r.set_defaults(func=cmd_r_analysis_only)
+
+    parser_reanalyze = subparsers.add_parser(
+        'reanalyze', help='Refilter saved NanoTel results and rebuild reports without new detection or alignment')
+    parser_reanalyze.add_argument('project', help='Original project or results folder')
+    parser_reanalyze.add_argument('--config', default=argparse.SUPPRESS,
+                                 help='Workflow config JSON for runtime tools; original detection settings stay locked')
+    parser_reanalyze.add_argument('--output-dir', default=argparse.SUPPRESS,
+                                 help='Parent of a new run folder; default: PROJECT/Recalculated results')
+    reanalysis_mode = parser_reanalyze.add_mutually_exclusive_group()
+    reanalysis_mode.add_argument('--summary-only', dest='summary_only', action='store_true')
+    reanalysis_mode.add_argument('--full', dest='summary_only', action='store_false')
+    parser_reanalyze.set_defaults(summary_only=None, func=cmd_reanalyze)
+    parser_reanalyze.add_argument('--min-read-length', type=int, help='Minimum total read length in bp; 0 disables this filter')
+    parser_reanalyze.add_argument('--max-telomere-start', type=int, help='Latest telomere start and edge distance in bp')
+    parser_reanalyze.add_argument('--min-density', type=float, help='Minimum repeat density as a fraction, e.g. 0.75')
+    parser_reanalyze.add_argument('--short-telomere-threshold-bp', type=int, help='Short-telomere reporting cutoff in bp')
+    parser_reanalyze.add_argument('--trim-status', choices=['trimmed', 'untrimmed'],
+                                 help='Original read trimming state; required only when not recorded')
 
     # Accept common options before or after the subcommand without replacing
     # values already parsed by the parent parser.

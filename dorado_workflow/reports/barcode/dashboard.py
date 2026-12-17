@@ -117,7 +117,7 @@ def barcode_views(run, icons, histograms=None, results_root=None, summary_only=F
             + (results_section(barcode, results_root) if km_enabled else '') + histograms.get(barcode.id, '') + '<div class="charts">'
             + composition_section(repeat_row, title='Mismatch patterns' if mismatch_panels else variant_panel_title(run.settings),
                                   requested=True if mismatch_panels else repeats_requested, method=repeat_method)
-            + positions_section(motifs, requested=repeats_requested, title=variant_panel_title(run.settings).replace(' patterns', ' Position Along Telomeres')) + '</div>'
+            + positions_section(motifs, requested=repeats_requested, title='Canonical and ' + variant_panel_title(run.settings).replace(' patterns', ' Positions Along Telomeres')) + '</div>'
             + (chromosome_section([c for c in comparisons['cells'] if c['barcode'] == barcode.label], cutoff_bp=short_cutoff_bp(run.settings, barcode)) if show_mapping else '')
             + reads_section(barcode, results_root, show_completeness=km_enabled,summary_only=summary_only,track_sink=track_sink)
             + tsq_tandem_section(barcode, run.settings) + '</div>')

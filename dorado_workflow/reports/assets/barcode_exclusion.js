@@ -42,7 +42,7 @@
         try{
           const pie=JSON.parse(section?.querySelector('script.histogram-figure')?.textContent||'null')?.data.find(t=>t.type==='pie');
           const withTVR=countText(card(page,'Reads with TVRs')?.querySelector('strong'));
-          if(pie&&Array.isArray(pie.labels)&&Array.isArray(pie.values)&&pie.labels.length===pie.values.length&&pie.values.every(numeric)&&numeric(withTVR)&&lengths&&withTVR<=lengths.length)composition={base_counts:Object.fromEntries(pie.labels.map((label,i)=>[label,pie.values[i]])),total:lengths.length,with_tvr:withTVR};
+          if(pie&&Array.isArray(pie.labels)&&Array.isArray(pie.values)&&pie.labels.length===pie.values.length&&pie.values.every(numeric)&&numeric(withTVR)&&lengths&&withTVR<=lengths.length)composition={base_counts:pie.meta?.source_base_counts||Object.fromEntries(pie.labels.map((label,i)=>[label,pie.values[i]])),total:lengths.length,with_tvr:withTVR};
         }catch{}
         fact={id:page.id,barcode_id:page.dataset.barcodeId||page.dataset.label.replace(/^Barcode\s*/i,'barcode'),
           total:countText(card(page,'Total barcode reads')?.querySelector('strong')),filtered,
@@ -187,12 +187,36 @@
       let total=0,withEvents=0;
       for(const row of available){const c=row.composition;total+=c.total;withEvents+=c.with_events??c.with_tvr;for(const [motif,n] of Object.entries(c.base_counts))bases[motif]=(bases[motif]||0)+n;}
       const eventLabel=section.dataset.repeatMethod==='mismatch'?'Reads with mismatch hits':'Reads with TVRs';
-      pie.values=pie.labels.map(m=>bases[m]||0);
+      // Reapply the display threshold after pooling the selected barcodes.
+      // Keep rare variants in one slice so all base percentages stay unchanged.
+      const displayed={...bases},baseTotal=Object.values(bases).reduce((a,b)=>a+b,0);
+      if(section.dataset.repeatMethod!=='mismatch')for(const [motif,n] of Object.entries(bases)){
+        if((motif==='TSQ'||/^[ACGTRYSWKMBDHVN]+$/.test(motif))&&n>0&&1000*n<baseTotal){
+          displayed['Other variants']=(displayed['Other variants']||0)+n;delete displayed[motif];
+        }
+      }
+      const colors={...Object.fromEntries(pie.labels.map((m,i)=>[m,pie.marker?.colors?.[i]])),...figure.layout.meta?.composition_colors};
+      pie.labels=Object.keys(displayed).filter(m=>displayed[m]||m==='Unassigned bases')
+        .sort((a,b)=>displayed[b]-displayed[a]||a.localeCompare(b));
+      pie.values=pie.labels.map(m=>displayed[m]);
+      pie.marker={...pie.marker,colors:pie.labels.map(m=>colors[m]||'#5F6875')};
+      pie.meta={...pie.meta,source_base_counts:bases};
+      pie.sort=false;
       const sum=pie.values.reduce((a,b)=>a+b,0);
       figure.layout.annotations=(figure.layout.annotations||[]).filter(a=>!(a.x===.5&&a.y===.5));
       figure.layout.annotations.push({x:.5,y:.5,xref:'paper',yref:'paper',showarrow:false,
         text:sum&&total?(section.dataset.repeatMethod==='mismatch'?eventLabel+'<br><b>'+(100*withEvents/total).toFixed(1)+'%</b><br>'+withEvents.toLocaleString('en-US')+' / '+total.toLocaleString('en-US')+' reads':'TVR-inclusive<br><b>Base composition</b><br>Post-filtered telomeres'):'No composition data<br>for included barcodes'});
-      section.querySelectorAll('.read-composition-legend li').forEach((li,i)=>{li.hidden=!sum||!pie.values[i];const strong=li.querySelector('strong');if(strong)strong.textContent=sum?(100*pie.values[i]/sum).toFixed(1)+'%':'Unavailable';});
+      const legend=section.querySelector('.read-composition-legend');
+      if(legend){
+        legend.replaceChildren();
+        pie.labels.forEach((label,i)=>{
+          const li=document.createElement('li'),swatch=document.createElement('span'),name=document.createElement('span'),strong=document.createElement('strong');
+          swatch.className='motif-swatch';swatch.style.background=pie.marker.colors[i];name.textContent=label;
+          const percent=sum?100*pie.values[i]/sum:0;
+          strong.textContent=sum?(percent>0&&percent<.1?'<0.1%':percent.toFixed(1)+'%'):'Unavailable';
+          li.hidden=!sum||!pie.values[i];li.append(swatch,name,strong);legend.appendChild(li);
+        });
+      }
       let note=section.querySelector('.exclusion-composition-coverage');
       if(!note){note=document.createElement('p');note.className='note exclusion-composition-coverage';section.appendChild(note);}
       const missing=rows.filter(r=>!r.composition);
@@ -309,7 +333,7 @@
             figure.layout.annotations.push({name:'barcode-selection-scope',text:(pages.length-excluded.size)+' / '+pages.length+' barcodes included',xref:'paper',yref:'paper',x:1,y:1,xanchor:'right',yanchor:'top',showarrow:false,bgcolor:'#fff6e8',font:{size:11,color:'#8b4619'}});
             if(!included().length)figure.layout.annotations.push({name:'barcode-selection-empty',text:'No barcodes selected',xref:'paper',yref:'paper',x:.5,y:.5,showarrow:false});
           }
-          window.reportBarcodeDistributionStyle?.(figure);
+          window.reportBarcodeDistributionStyle?.(figure,graph.clientWidth);
           window.reportShortCutoff?.transform(figure);
           await Plotly.react(graph,figure.data,figure.layout,{responsive:true,displaylogo:false});
         }
