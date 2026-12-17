@@ -16,7 +16,7 @@ available for source-based workflows.
 
 ## Installation and tools
 
-See the [installation guide](INSTALL.md) for Windows and Linux setup.
+See the [installation guide](INSTALL.md) for Windows, Linux and macOS setup.
 
 Use Python 3.10 or newer. Install the Python package from the repository root:
 

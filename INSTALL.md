@@ -23,6 +23,20 @@ python3 -m venv .venv
 ./.venv/bin/python -m dorado_gui.main
 ```
 
+## macOS
+
+In Terminal, use Python 3.10 or newer:
+
+```bash
+python3 --version
+python3 -m venv .venv
+./.venv/bin/python -m pip install -e .
+./.venv/bin/python -m dorado_gui.main
+```
+
+These instructions have not yet been tested on macOS. Install analysis tools
+compatible with your Mac separately, as listed below.
+
 To reopen the GUI, run the last command from the project folder.
 
 ## Analysis tools
