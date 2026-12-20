@@ -1,3 +1,4 @@
 *.bam binary
 *.bai binary
 *.fastq.gz binary
+packaging/macos/*.sh text eol=lf

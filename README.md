@@ -17,6 +17,8 @@ available for source-based workflows.
 ## Installation and tools
 
 See the [installation guide](INSTALL.md) for Windows, Linux and macOS setup.
+The macOS guide also includes a [launcher script](packaging/macos/make_app.sh)
+for opening the GUI from an app icon.
 
 Use Python 3.10 or newer. Install the Python package from the repository root:
 
