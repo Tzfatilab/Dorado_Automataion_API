@@ -17,8 +17,9 @@ available for source-based workflows.
 ## Installation and tools
 
 See the [installation guide](INSTALL.md) for Windows, Linux and macOS setup.
-The macOS guide also includes a [launcher script](packaging/macos/make_app.sh)
-for opening the GUI from an app icon.
+Create an app-icon shortcut with the launcher scripts for
+[macOS](packaging/macos/make_app.sh), [Linux](packaging/linux/make_app.sh),
+or [Windows](packaging/windows/make_app.ps1); see the guide for commands.
 
 Use Python 3.10 or newer. Install the Python package from the repository root:
 

@@ -108,6 +108,36 @@ current `PATH` into the app. Rerun the script if you install or move tools, or
 move the project folder. GUI messages go to
 `~/Library/Logs/telomere-analyzer.log`.
 
+### Linux: app icon for double-click launching
+
+After installation, from the project folder run this in a terminal where your
+analysis tools work:
+
+```bash
+bash packaging/linux/make_app.sh
+```
+
+This adds **Telomere Analyzer** to the application menu and, when a desktop
+folder is available, creates a desktop shortcut with the chromosome icon.
+If prompted, right-click the shortcut and select **Allow Launching**.
+Messages are saved to `~/.local/state/telomere-analyzer/gui.log` (or under
+`XDG_STATE_HOME` when set). The launcher captures the terminal's `PATH`.
+Rerun the script after moving the project or changing tool locations.
+
+### Windows: app icon for double-click launching
+
+After installation, from the project folder run in PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\make_app.ps1
+```
+
+This creates **Telomere Analyzer** shortcuts on the Desktop and in the Start
+menu, using the chromosome icon. The GUI opens without a terminal window.
+Run the script in an environment where your analysis tools work; it saves that
+`PATH` for the shortcut. Rerun it after moving the project or changing tool
+locations. The execution-policy option applies only to this command.
+
 ## 3. Analysis tools
 
 The GUI calls these programs. They must be installed separately and available
