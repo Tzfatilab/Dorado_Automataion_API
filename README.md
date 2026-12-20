@@ -17,9 +17,12 @@ available for source-based workflows.
 ## Installation and tools
 
 See the [installation guide](INSTALL.md) for Windows, Linux and macOS setup.
-Create an app-icon shortcut with the launcher scripts for
-[macOS](packaging/macos/make_app.sh), [Linux](packaging/linux/make_app.sh),
-or [Windows](packaging/windows/make_app.ps1); see the guide for commands.
+After installing, you can create a shortcut to open Telomere Analyzer by
+double-clicking its icon. Follow the instructions for your operating system:
+
+- [macOS](INSTALL.md#macos-app-icon-for-double-click-launching)
+- [Linux](INSTALL.md#linux-app-icon-for-double-click-launching)
+- [Windows](INSTALL.md#windows-app-icon-for-double-click-launching)
 
 Use Python 3.10 or newer. Install the Python package from the repository root:
 
